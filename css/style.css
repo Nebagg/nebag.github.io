@@ -1904,16 +1904,3 @@ body {
   word-break: break-word;
   user-select: text;
 }
-/* ===== AJUSTEMENT SUR L'INDICATEUR DE SAUVEGARDE TEMPS RÉEL ===== */
-.save-indicator.saving { 
-  color: var(--accent-gold); 
-  background: rgba(200,168,75,0.1); 
-  border-color: rgba(200,168,75,0.3);
-  animation: blink 1s infinite;
-}
-
-.save-indicator.saved { 
-  color: var(--accent-green); 
-  background: rgba(42,138,74,0.1); 
-  border-color: rgba(42,138,74,0.3);
-}
