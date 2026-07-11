@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LSPD — Crime Investigation Division</title>
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111119'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' fill='%23cc2a2a'%3E%E2%9C%85%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<!-- ===== CONFIDENTIAL STAMP ===== -->
+<div class="confidential-stamp" id="confStamp">CONFIDENTIEL</div>
+
+<!-- ===== HEADER ===== -->
+<header class="lspd-header">
+  <div class="header-logo" onclick="showView('dashboard')">
+    <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+      <polygon points="18,3 31,10 31,26 18,33 5,26 5,10" fill="none" stroke="#cc2a2a" stroke-width="1.5"/>
+      <polygon points="18,8 27,13 27,23 18,28 9,23 9,13" fill="none" stroke="#c8a84b" stroke-width="1"/>
+      <circle cx="18" cy="18" r="4" fill="#cc2a2a"/>
+      <line x1="18" y1="3" x2="18" y2="12" stroke="#cc2a2a" stroke-width="1"/>
+      <line x1="18" y1="24" x2="18" y2="33" stroke="#cc2a2a" stroke-width="1"/>
+      <line x1="5" y1="10" x2="13" y2="15" stroke="#cc2a2a" stroke-width="1"/>
+      <line x1="23" y1="21" x2="31" y2="26" stroke="#cc2a2a" stroke-width="1"/>
+      <line x1="31" y1="10" x2="23" y2="15" stroke="#cc2a2a" stroke-width="1"/>
+      <line x1="13" y1="21" x2="5" y2="26" stroke="#cc2a2a" stroke-width="1"/>
+    </svg>
+    <div class="header-titles">
+      <span class="dept">Los Santos Police Department</span>
+      <span class="unit">Crime Investigation Division</span>
+    </div>
+  </div>
+  <div class="header-sep"></div>
+  <nav class="header-nav">
+    <button class="nav-btn active" data-view="dashboard" onclick="showView('dashboard')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      Tableau de bord
+    </button>
+    <button class="nav-btn" data-view="cases" onclick="showView('cases')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      Dossiers
+    </button>
+    <button class="nav-btn" data-view="database" onclick="showView('database')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+      Base Suspects
+    </button>
+  </nav>
+  <div class="header-actions">
+    <div class="save-indicator" id="saveIndicator">
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="5"/></svg>
+      <span id="saveText">Sauvegardé</span>
+    </div>
+    <button class="btn btn-sm" onclick="exportAllJSON()" title="Exporter tous les dossiers">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Exporter
+    </button>
+    <label class="btn btn-sm btn-ghost" title="Importer un dossier JSON">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      Importer
+      <input type="file" class="hidden-input" accept=".json" onchange="importJSONFile(event)">
+    </label>
+  </div>
+</header>
+
+<!-- ===== VIEW: DASHBOARD ===== -->
+<div class="view active" id="view-dashboard">
+  <div class="dashboard-hero">
+    <div class="hero-text">
+      <div class="hero-label">Los Santos Police Department</div>
+      <div class="hero-title">Crime Investigation Division</div>
+      <div class="hero-sub">Système de gestion des enquêtes — Accréditation requise</div>
+    </div>
+    <button class="btn btn-primary btn-lg" onclick="createNewCase()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      NOUVELLE ENQUÊTE
+    </button>
+  </div>
+
+  <div class="stat-grid" id="statGrid">
+    <div class="stat-card en-cours">
+      <div class="stat-number" id="stat-en-cours">0</div>
+      <div class="stat-label">Enquêtes en cours</div>
+    </div>
+    <div class="stat-card classe">
+      <div class="stat-number" id="stat-classe">0</div>
+      <div class="stat-label">Classées</div>
+    </div>
+    <div class="stat-card cold">
+      <div class="stat-number" id="stat-cold">0</div>
+      <div class="stat-label">Cold Cases</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-number" id="stat-total">0</div>
+      <div class="stat-label">Total dossiers</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-number" id="stat-gangs">0</div>
+      <div class="stat-label">Gangs actifs</div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== VIEW: CASES LIST ===== -->
+<div class="view" id="view-cases">
+  <div class="cases-toolbar">
+    <button class="btn btn-primary" onclick="createNewCase()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      Nouveau dossier
+    </button>
+    <div class="search-box">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="searchInput" placeholder="Rechercher un dossier..." oninput="filterCases()">
+    </div>
+    <div class="filter-group">
+      <label>Statut</label>
+      <select id="filterStatus" onchange="filterCases()">
+        <option value="">Tous</option>
+        <option value="En cours">En cours</option>
+        <option value="Classé">Classé</option>
+        <option value="Cold case">Cold case</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <label>Type</label>
+      <select id="filterType" onchange="filterCases()">
+        <option value="">Tous</option>
+        <option value="Trafic de drogue">Trafic de drogue</option>
+        <option value="Fusillade">Fusillade</option>
+        <option value="Meurtre">Meurtre</option>
+        <option value="Braquage">Braquage</option>
+        <option value="Enlèvement">Enlèvement</option>
+        <option value="Extorsion">Extorsion</option>
+        <option value="Corruption">Corruption</option>
+        <option value="Autre">Autre</option>
+      </select>
+    </div>
+    <div class="filter-group">
+      <label>Gang</label>
+      <select id="filterGang" onchange="filterCases()">
+        <option value="">Tous</option>
+      </select>
+    </div>
+  </div>
+  <div class="cases-list-container" id="casesList"></div>
+</div>
+
+<!-- ===== VIEW: DATABASE ===== -->
+<div class="view" id="view-database">
+  <div class="db-toolbar">
+    <button class="btn btn-primary" onclick="openDbModal()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      Ajouter suspect/organisation
+    </button>
+    <div class="search-box" style="max-width:320px">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="dbSearchInput" placeholder="Rechercher dans la base..." oninput="filterDatabase()">
+    </div>
+    <div class="filter-group">
+      <label>Type</label>
+      <select id="dbFilterType" onchange="filterDatabase()">
+        <option value="">Tous</option>
+        <option value="Suspect">Suspect</option>
+        <option value="Organisation">Organisation</option>
+        <option value="Témoin">Témoin</option>
+      </select>
+    </div>
+  </div>
+  <div class="db-list-container" id="dbList"></div>
+</div>
+
+<!-- ===== VIEW: CASE DETAIL ===== -->
+<div class="view" id="view-detail">
+  <div class="detail-toolbar">
+    <div class="case-breadcrumb">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      <span>Dossiers</span>
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+      <span class="folder-name" id="breadcrumbName">Enquête #LSPD-CID-2026-0001</span>
+    </div>
+    <div style="flex:1"></div>
+    <button class="btn btn-sm" onclick="generateReport()" title="Générer rapport PDF / Imprimer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+      Rapport
+    </button>
+    <button class="btn btn-sm" onclick="exportCaseJSON()" title="Exporter ce dossier">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Exporter
+    </button>
+    <button class="btn btn-sm" onclick="window.print()" title="Imprimer">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+      Imprimer
+    </button>
+    <button class="btn btn-sm btn-ghost" onclick="showView('cases')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      Retour
+    </button>
+  </div>
+  <div class="detail-content">
+    <!-- MURDER BOARD -->
+    <div class="board-panel">
+      <div class="board-toolbar">
+        <div class="board-tool-group">
+          <button class="tool-btn active" data-tool="select" onclick="setTool('select')" title="Sélectionner (V ou S)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></svg>
+          </button>
+          <button class="tool-btn" data-tool="pan" onclick="setTool('pan')" title="Déplacer la vue (P ou H) — ou Shift+Clic gauche">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 9l-3 3 3 3"/><path d="M9 5l3-3 3 3"/><path d="M15 19l-3 3-3-3"/><path d="M19 9l3 3-3 3"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
+          </button>
+        </div>
+        <div class="board-tool-group">
+          <button class="tool-btn" onclick="openPhotoPicker()" title="Importer une image (I)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          </button>
+          <button class="tool-btn" onclick="openVideoModal()" title="Ajouter une vidéo YouTube (Y)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="3"/><polygon points="10 9 15 12 10 15" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button class="tool-btn" data-tool="postit" onclick="setTool('postit')" title="Ajouter un post-it (N)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </button>
+          <button class="tool-btn" data-tool="text" onclick="setTool('text')" title="Zone de texte libre (T)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          </button>
+        </div>
+        <div class="board-tool-group">
+          <button class="tool-btn" data-tool="arrow" onclick="setTool('arrow')" title="Flèche rouge (A)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </button>
+          <button class="tool-btn" data-tool="line" onclick="setTool('line')" title="Ligne de connexion (L)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="19" x2="19" y2="5"/></svg>
+          </button>
+          <button class="tool-btn" data-tool="circle" onclick="setTool('circle')" title="Cercle de surlignage (C)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>
+          </button>
+        </div>
+        <div class="board-tool-group">
+          <button class="tool-btn" id="postitColorBtn" onclick="cyclePostitColor()" title="Couleur du post-it">
+            <div style="width:14px;height:14px;border-radius:2px;background:#f7e896;border:1px solid rgba(0,0,0,0.2)"></div>
+          </button>
+          <button class="tool-btn danger" onclick="deleteSelected()" title="Supprimer la sélection (Suppr)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
+          <button class="tool-btn danger" onclick="clearBoard()" title="Effacer tout le tableau">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M20 6l-1.5 14H5.5L4 6"/></svg>
+          </button>
+        </div>
+        <div class="board-tool-group">
+          <button class="tool-btn" onclick="undoAction()" title="Annuler (Ctrl+Z)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          </button>
+          <button class="tool-btn" onclick="redoAction()" title="Rétablir (Ctrl+Y)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+        <div class="tool-btn-sep"></div>
+        <div class="board-tool-group">
+          <button class="tool-btn" onclick="zoomIn()" title="Zoom + (touche +)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+          </button>
+          <button class="tool-btn" onclick="zoomOut()" title="Zoom - (touche -)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+          </button>
+          <button class="tool-btn" onclick="resetZoom()" title="Réinitialiser le zoom (touche 0)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 21l-6-6m2-5a7 7 0 1 1-14 0 7 7 0 0 1 14 0z"/></svg>
+          </button>
+        </div>
+        <div class="zoom-display" id="zoomDisplay">100%</div>
+      </div>
+      <div class="board-canvas-wrapper" id="boardWrapper">
+        <div class="board-canvas-container" id="boardContainer">
+          <div class="board-canvas-transform" id="boardTransform">
+            <!-- Elements layer (images, post-its, textes, fiches, vidéos) -->
+            <div id="elementsLayer"></div>
+            <!-- SVG layer for drawings — AU PREMIER PLAN (devant les images) -->
+            <svg class="board-svg-layer" id="svgLayer" style="position:absolute;top:0;left:0;width:3000px;height:3000px">
+              <defs>
+                <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#cc2a2a"/>
+                </marker>
+                <marker id="arrowhead-select" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                  <polygon points="0 0, 8 3, 0 6" fill="#e8c840"/>
+                </marker>
+              </defs>
+            </svg>
+          </div>
+        </div>
+        <!-- Barre de format texte (taille + couleur) -->
+        <div class="format-bar" id="formatBar">
+          <span class="format-bar-label">Texte</span>
+          <button class="fmt-btn" onclick="fmtSize(-2)" title="Réduire le texte">A−</button>
+          <span class="fmt-size-val" id="fmtSizeVal">14</span>
+          <button class="fmt-btn" onclick="fmtSize(2)" title="Agrandir le texte">A+</button>
+          <div class="fmt-sep"></div>
+          <div class="fmt-colors" id="fmtColors"></div>
+        </div>
+        <!-- Bulle d'aide raccourcis -->
+        <button class="help-bubble" id="helpBubble" onclick="toggleHelpPanel()" title="Raccourcis clavier">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>
+        </button>
+        <div class="help-panel" id="helpPanel">
+          <div class="help-panel-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>
+            Raccourcis clavier
+          </div>
+          <div class="help-group">Outils</div>
+          <div class="help-row"><kbd>V</kbd> ou <kbd>S</kbd><span>Sélection</span></div>
+          <div class="help-row"><kbd>P</kbd> ou <kbd>H</kbd><span>Main (déplacer la vue)</span></div>
+          <div class="help-row"><kbd>N</kbd><span>Post-it</span></div>
+          <div class="help-row"><kbd>T</kbd><span>Zone de texte</span></div>
+          <div class="help-row"><kbd>A</kbd><span>Flèche</span></div>
+          <div class="help-row"><kbd>L</kbd><span>Ligne</span></div>
+          <div class="help-row"><kbd>C</kbd><span>Cercle</span></div>
+          <div class="help-row"><kbd>I</kbd><span>Importer une image</span></div>
+          <div class="help-row"><kbd>Y</kbd><span>Vidéo YouTube</span></div>
+          <div class="help-group">Navigation</div>
+          <div class="help-row"><kbd>Molette</kbd><span>Zoom / Dézoom</span></div>
+          <div class="help-row"><kbd>Shift</kbd>+<kbd>Clic</kbd><span>Déplacer la vue</span></div>
+          <div class="help-row"><kbd>Clic molette</kbd><span>Déplacer la vue</span></div>
+          <div class="help-row"><kbd>+</kbd> / <kbd>−</kbd><span>Zoom + / −</span></div>
+          <div class="help-row"><kbd>0</kbd><span>Réinitialiser le zoom</span></div>
+          <div class="help-group">Édition</div>
+          <div class="help-row"><kbd>Suppr</kbd><span>Supprimer la sélection</span></div>
+          <div class="help-row"><kbd>Ctrl</kbd>+<kbd>Z</kbd><span>Annuler</span></div>
+          <div class="help-row"><kbd>Ctrl</kbd>+<kbd>Y</kbd><span>Rétablir</span></div>
+          <div class="help-row"><kbd>Ctrl</kbd>+<kbd>D</kbd><span>Dupliquer la sélection</span></div>
+          <div class="help-row"><kbd>Ctrl</kbd>+<kbd>V</kbd><span>Coller une image</span></div>
+          <div class="help-row"><kbd>Ctrl</kbd>+<kbd>S</kbd><span>Sauvegarder</span></div>
+          <div class="help-row"><kbd>Échap</kbd><span>Désélectionner</span></div>
+          <div class="help-tip">Astuce : glissez-déposez une image directement sur le tableau pour l'importer.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- NOTES PANEL -->
+    <div class="notes-panel">
+      <div class="notes-tabs">
+        <button class="notes-tab active" data-tab="info" onclick="switchTab('info')">Info</button>
+        <button class="notes-tab" data-tab="suspects" onclick="switchTab('suspects')">Suspects</button>
+        <button class="notes-tab" data-tab="witnesses" onclick="switchTab('witnesses')">Témoignages</button>
+        <button class="notes-tab" data-tab="proofs" onclick="switchTab('proofs')">Indices</button>
+        <button class="notes-tab" data-tab="timeline" onclick="switchTab('timeline')">Chronologie</button>
+      </div>
+      <div class="notes-content">
+        <!-- INFO TAB -->
+        <div class="notes-section active" id="tab-info">
+          <div class="field-group">
+            <label class="field-label">Statut de l'enquête</label>
+            <div class="status-selector" id="statusSelector">
+              <button class="status-option en-cours active" onclick="setCaseStatus('En cours')">En cours</button>
+              <button class="status-option classe" onclick="setCaseStatus('Classé')">Classé</button>
+              <button class="status-option cold" onclick="setCaseStatus('Cold case')">Cold case</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Type d'enquête</label>
+            <select class="field-select" id="caseType" onchange="onCaseTypeChange()">
+              <option value="Trafic de drogue">Trafic de drogue</option>
+              <option value="Fusillade">Fusillade</option>
+              <option value="Meurtre">Meurtre</option>
+              <option value="Braquage">Braquage</option>
+              <option value="Enlèvement">Enlèvement</option>
+              <option value="Extorsion">Extorsion</option>
+              <option value="Corruption">Corruption</option>
+              <option value="Autre">Autre (préciser)</option>
+            </select>
+            <input class="field-input" id="caseTypeOther" style="display:none;margin-top:5px" placeholder="Précisez le type d'enquête..." oninput="saveCurrentCase()">
+          </div>
+          <div class="field-group">
+            <label class="field-label">Gang / Groupe</label>
+            <input class="field-input" id="caseGang" list="gangSuggestions" onchange="saveCurrentCase()" placeholder="Families, Ballas, Vagos...">
+            <datalist id="gangSuggestions">
+              <option value="Families">
+              <option value="Ballas">
+              <option value="Vagos">
+              <option value="Marabunta">
+              <option value="Triades">
+              <option value="Bratva">
+              <option value="Cartel de Los Santos">
+              <option value="Gangs de Motards">
+              <option value="Corp Indépendant">
+            </datalist>
+          </div>
+          <div class="field-group">
+            <label class="field-label">Nom du dossier</label>
+            <input class="field-input" id="caseName" onchange="saveCurrentCase()" placeholder="Nom de l'enquête...">
+          </div>
+          <div class="field-group">
+            <label class="field-label">Notes libres</label>
+            <textarea class="field-textarea timestamped" id="caseNotes" oninput="saveCurrentCase()" rows="8" placeholder="Notes d'enquête... Chaque ligne = un paragraphe."></textarea>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+            <button class="btn btn-sm btn-ghost" onclick="addTimestampedNote()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              Ajouter horodatage
+            </button>
+            <button class="btn btn-sm btn-ghost" onclick="linkSuspect()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              Lier un suspect
+            </button>
+          </div>
+        </div>
+        <!-- SUSPECTS TAB -->
+        <div class="notes-section" id="tab-suspects">
+          <div class="list-editor" id="suspectsList"></div>
+          <button class="add-item-btn" onclick="addSuspect()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Ajouter un suspect
+          </button>
+        </div>
+        <!-- WITNESSES / TÉMOIGNAGES TAB -->
+        <div class="notes-section" id="tab-witnesses">
+          <div class="list-editor" id="witnessesList"></div>
+          <button class="add-item-btn" onclick="addWitness()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Ajouter un témoignage
+          </button>
+        </div>
+        <!-- PROOFS / INDICES TAB -->
+        <div class="notes-section" id="tab-proofs">
+          <div class="list-editor" id="proofsList"></div>
+          <button class="add-item-btn" onclick="addProof()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Ajouter un indice
+          </button>
+        </div>
+        <!-- TIMELINE TAB -->
+        <div class="notes-section" id="tab-timeline">
+          <div class="timeline" id="timelineList"></div>
+          <button class="add-item-btn" onclick="addTimelineEvent()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px;height:12px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            Ajouter un événement
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="confidential-stamp" style="position:absolute;bottom:20px;right:20px;opacity:0.6;pointer-events:none">CONFIDENTIEL</div>
+</div>
+
+<!-- ===== MODAL: CREATE CASE ===== -->
+<div class="modal-overlay" id="modalCreateCase">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">Nouvelle enquête</div>
+      <button class="modal-close" onclick="closeModal('modalCreateCase')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field-group">
+        <label class="field-label">Nom du dossier</label>
+        <input class="field-input" id="newCaseName" placeholder="ex: Opération Cartel de Vinewood">
+      </div>
+      <div class="field-group">
+        <label class="field-label">Type d'enquête</label>
+        <select class="field-select" id="newCaseType" onchange="document.getElementById('newCaseTypeOther').style.display = this.value === 'Autre' ? 'block' : 'none'">
+          <option value="Trafic de drogue">Trafic de drogue</option>
+          <option value="Fusillade">Fusillade</option>
+          <option value="Meurtre">Meurtre</option>
+          <option value="Braquage">Braquage</option>
+          <option value="Enlèvement">Enlèvement</option>
+          <option value="Extorsion">Extorsion</option>
+          <option value="Corruption">Corruption</option>
+          <option value="Autre">Autre (préciser)</option>
+        </select>
+        <input class="field-input" id="newCaseTypeOther" style="display:none;margin-top:5px" placeholder="Précisez le type d'enquête...">
+      </div>
+      <div class="field-group">
+        <label class="field-label">Gang / Groupe suspecté</label>
+        <input class="field-input" id="newCaseGang" list="gangSuggestionsModal" placeholder="Optionnel">
+        <datalist id="gangSuggestionsModal">
+          <option value="Families">
+          <option value="Ballas">
+          <option value="Vagos">
+          <option value="Marabunta">
+          <option value="Triades">
+          <option value="Bratva">
+          <option value="Cartel de Los Santos">
+          <option value="Gangs de Motards">
+          <option value="Corp Indépendant">
+        </datalist>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('modalCreateCase')">Annuler</button>
+      <button class="btn btn-primary" onclick="confirmCreateCase()">Créer le dossier</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== MODAL: CONFIRM ===== -->
+<div class="modal-overlay" id="modalConfirm">
+  <div class="modal confirm-modal">
+    <div class="modal-header">
+      <div class="modal-title">Confirmation</div>
+      <button class="modal-close" onclick="closeModal('modalConfirm')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p class="confirm-message" id="confirmMessage"></p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('modalConfirm')">Annuler</button>
+      <button class="btn btn-primary" id="confirmBtn" onclick="confirmAction()">Confirmer</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== MODAL: PROFIL (suspect / témoignage / indice) ===== -->
+<div class="modal-overlay" id="modalProfile">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title" id="profileTitle">Profil</div>
+      <button class="modal-close" onclick="closeModal('modalProfile')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body" id="profileBody"></div>
+    <div class="modal-footer">
+      <button class="btn btn-primary" onclick="closeModal('modalProfile')">Fermer</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== MODAL: VIDÉO YOUTUBE ===== -->
+<div class="modal-overlay" id="modalVideo">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">Ajouter une vidéo YouTube</div>
+      <button class="modal-close" onclick="closeModal('modalVideo')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field-group">
+        <label class="field-label">Lien de la vidéo</label>
+        <input class="field-input" id="videoUrlInput" placeholder="https://www.youtube.com/watch?v=... ou https://youtu.be/...">
+        <div style="font-size:9px;color:var(--text-muted);margin-top:4px;letter-spacing:0.5px">
+          La vidéo sera ajoutée sur le tableau d'enquêteur. Vous pourrez la déplacer (barre du haut) et changer sa taille (poignées).
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('modalVideo')">Annuler</button>
+      <button class="btn btn-primary" onclick="confirmAddVideo()">Ajouter au tableau</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== MODAL: ADD DATABASE ENTRY ===== -->
+<div class="modal-overlay" id="modalDbEntry">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">Base suspects — Nouvel enregistrement</div>
+      <button class="modal-close" onclick="closeModal('modalDbEntry')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field-group">
+        <label class="field-label">Type</label>
+        <select class="field-select" id="dbEntryType">
+          <option value="Suspect">Suspect</option>
+          <option value="Organisation">Organisation</option>
+          <option value="Témoin">Témoin</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Nom / Raison sociale</label>
+        <input class="field-input" id="dbEntryName" placeholder="Nom complet...">
+      </div>
+      <div class="field-group">
+        <label class="field-label">Alias / Surnom</label>
+        <input class="field-input" id="dbEntryAlias" placeholder="Alias connu...">
+      </div>
+      <div class="field-group">
+        <label class="field-label">Description</label>
+        <textarea class="field-textarea" id="dbEntryDesc" rows="3" placeholder="Description physique, signes particuliers..."></textarea>
+      </div>
+      <div class="field-group">
+        <label class="field-label">Organisation liée</label>
+        <input class="field-input" id="dbEntryOrg" list="gangSuggestions" placeholder="Families, Ballas...">
+      </div>
+      <div class="field-group">
+        <label class="field-label">Dangerosité (1-5)</label>
+        <input class="field-input" id="dbEntryDanger" type="number" min="1" max="5" value="3" placeholder="1 à 5">
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal('modalDbEntry')">Annuler</button>
+      <button class="btn btn-primary" onclick="confirmDbEntry()">Ajouter à la base</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== HIDDEN FILE INPUTS ===== -->
+<input type="file" id="hiddenPhotoInput" class="hidden-input" accept="image/*" onchange="handlePhotoUpload(event)">
+<input type="file" id="hiddenCardImageInput" class="hidden-input" accept="image/*" onchange="handleCardImageUpload(event)">
+
+<!-- ===== CONTEXT MENU ===== -->
+<div class="context-menu" id="contextMenu">
+  <button class="context-menu-item" onclick="ctxDeleteSelected()">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+    Supprimer
+  </button>
+  <button class="context-menu-item" onclick="ctxDuplicate()">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+    Dupliquer
+  </button>
+  <div class="context-menu-sep"></div>
+  <button class="context-menu-item" onclick="ctxBringToFront()">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg>
+    Premier plan
+  </button>
+  <button class="context-menu-item" onclick="ctxSendToBack()">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/></svg>
+    Arrière-plan
+  </button>
+</div>
+
+<script src="js/app.js"></script>
+</body>
+</html>
