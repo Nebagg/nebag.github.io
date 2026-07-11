@@ -1,9 +1,21 @@
 /* ===================================================================
-   LSPD CRIME INVESTIGATION DIVISION — MAIN APPLICATION
-   Pure vanilla JS, localStorage persistence, no dependencies
+   LSPD CRIME INVESTIGATION DIVISION — MAIN APPLICATION (REALTIME v2)
 =================================================================== */
 
-// ===== APP STATE =====
+// ==========================================
+// 1. INITIALISATION DE GUN DB (Temps Réel P2P)
+// ==========================================
+const gun = Gun([
+  'https://gun-manhattan.herokuapp.com/gun',
+  'https://peer.wall.org/gun'
+]);
+
+// Point d'ancrage unique pour la base de données partagée de l'application
+const lspdDB = gun.get('lspd_cid_master_shared_db');
+
+// ==========================================
+// 2. ÉTAT GLOBAL DE L'APPLICATION (STATE)
+// ==========================================
 const state = {
   cases: [],
   dbEntries: [],
@@ -11,52 +23,55 @@ const state = {
   currentCase: null,
   currentView: 'dashboard',
 
-  // Board state
+  // Paramètres de l'espace de travail (Board)
   currentTool: 'select',
   zoom: 1,
   panX: 0,
   panY: 0,
 
-  // Interaction state
+  // États d'interactions
   drawing: null,
   dragging: null,
   resizing: null,
   rotating: null,
 
-  // Sélection unifiée : {kind:'element'|'drawing', id} ou null
+  // Sélections & Menus contextuels
   selected: null,
   ctxTargetId: null,
   ctxTargetKind: null,
 
-  // Undo/Redo
+  // Historique (Local)
   undoStack: [],
   redoStack: [],
 
-  // Post-it colors
+  // Configuration visuelle
   postitColorIndex: 0,
-  postitColors: ['yellow','pink','blue','green','orange','purple'],
-
-  // Image d'une fiche (suspect/témoin/indice) en attente
+  postitColors: ['yellow', 'pink', 'blue', 'green', 'orange', 'purple'],
   pendingImageTarget: null,
-
   saveTimer: null,
   lastSaveTime: null,
 };
 
-const TEXT_COLORS = ['#f7e896','#ffffff','#cc2a2a','#4aba6a','#6a9ad4','#f39c12','#d4b4e8','#1a1a2e'];
+const TEXT_COLORS = ['#f7e896', '#ffffff', '#cc2a2a', '#4aba6a', '#6a9ad4', '#f39c12', '#d4b4e8', '#1a1a2e'];
 
-// ===== INIT =====
+// ==========================================
+// 3. INITIALISATION AU CHARGEMENT (DOM)
+// ==========================================
 document.addEventListener('DOMContentLoaded', () => {
-  loadFromStorage();
-  migrateData();
+  // Lancement de l'écoute réseau temps réel
+  initRealtimeSync();
+
+  // Initialisations de l'interface graphique
   updateDashboardStats();
   updateGangFilter();
   renderCasesList();
   renderDatabase();
-  document.addEventListener('keydown', handleKeyDown);
   initBoard();
   initFormatBar();
 
+  // Événements globaux clavier et clics
+  document.addEventListener('keydown', handleKeyDown);
+  
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.context-menu')) hideContextMenu();
     if (!e.target.closest('.help-panel') && !e.target.closest('.help-bubble')) {
@@ -64,10 +79,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Coller une image (Ctrl+V) directement sur le tableau
+  // Gestion du copier-coller d'images directement sur le board
   document.addEventListener('paste', (e) => {
     if (state.currentView !== 'detail' || !state.currentCase) return;
     if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.isContentEditable) return;
+    
     const items = e.clipboardData?.items || [];
     for (const item of items) {
       if (item.type.startsWith('image/')) {
@@ -79,359 +95,196 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  console.log('[LSPD-CID] Application initialisée.');
+  console.log('[LSPD-CID] Système initialisé et connecté au maillage P2P.');
 });
 
-// ===== STORAGE =====
-function loadFromStorage() {
-  try {
-    const savedCases = localStorage.getItem('lspd_cases');
-    const savedDb = localStorage.getItem('lspd_db');
-    if (savedCases) state.cases = JSON.parse(savedCases);
-    if (savedDb) state.dbEntries = JSON.parse(savedDb);
-  } catch(e) {
-    console.warn('[LSPD-CID] Erreur lecture localStorage:', e);
-  }
-}
+// ==========================================
+// 4. MOTEUR DE SYNCHRONISATION EN TEMPS RÉEL
+// ==========================================
+function initRealtimeSync() {
+  // --- ÉCOUTE DES DOSSIERS CRIMINELS ---
+  lspdDB.get('cases').on((data) => {
+    if (!data) return;
+    
+    const casesArray = [];
+    Object.keys(data).forEach(key => {
+      if (key !== '_' && data[key]) {
+        try { casesArray.push(JSON.parse(data[key])); } catch(e) {}
+      }
+    });
 
-// Migration des anciennes données vers le nouveau format
-function migrateData() {
-  state.cases.forEach(c => {
-    // Ancien statut "Ouvert" -> "En cours"
-    if (c.status === 'Ouvert' || !c.status) c.status = 'En cours';
-    if (!c.elements) c.elements = [];
-    if (!c.drawings) c.drawings = [];
-    if (!c.suspects) c.suspects = [];
-    if (!c.proofs) c.proofs = [];
-    if (!c.timeline) c.timeline = [];
-    if (!c.witnesses) c.witnesses = [];
-    // Suspects : name -> lastName, uid
-    c.suspects.forEach(s => {
-      if (!s.uid) s.uid = genUid('sus');
-      if (s.firstName === undefined) s.firstName = '';
-      if (s.lastName === undefined) { s.lastName = s.name || ''; delete s.name; }
-      if (s.alias === undefined) s.alias = '';
-      if (s.description === undefined) s.description = '';
-      if (s.danger === undefined) s.danger = 0; // 0 = inconnue
-      if (s.photo === undefined) s.photo = '';
+    state.cases = casesArray;
+    
+    // Rafraîchissement des vues globales en arrière-plan
+    updateDashboardStats();
+    updateGangFilter();
+    if (state.currentView === 'cases') renderCasesList();
+    
+    // Si l'utilisateur est actif sur un dossier en cours de modification distante
+    if (state.currentCaseId) {
+      const updatedCase = state.cases.find(c => c.id === state.currentCaseId);
+      if (updatedCase) {
+        state.currentCase = updatedCase;
+        
+        // Anti-perte de focus : Évite de redessiner si l'utilisateur est en train d'écrire
+        const activeEl = document.activeElement;
+        const isEditing = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT' || activeEl.hasAttribute('contenteditable'));
+        
+        renderBoard(); // Redessine le tableau (les éléments visuels se synchronisent)
+        if (!isEditing) {
+          renderSuspects();
+          renderProofs();
+          renderTimeline();
+          renderWitnesses();
+        }
+      }
+    }
+    showSaveIndicator();
+  });
+
+  // --- ÉCOUTE DE LA BASE DE DONNÉES GLOBALE (SUSPECTS) ---
+  lspdDB.get('dbEntries').on((data) => {
+    if (!data) return;
+    const dbArray = [];
+    Object.keys(data).forEach(key => {
+      if (key !== '_' && data[key]) {
+        try { dbArray.push(JSON.parse(data[key])); } catch(e) {}
+      }
     });
-    // Témoignages : name -> lastName, deposition -> testimony, contact -> role
-    c.witnesses.forEach(w => {
-      if (!w.uid) w.uid = genUid('wit');
-      if (w.firstName === undefined) w.firstName = '';
-      if (w.lastName === undefined) { w.lastName = w.name || ''; delete w.name; }
-      if (w.role === undefined) { w.role = w.contact || ''; delete w.contact; }
-      if (w.testimony === undefined) { w.testimony = w.deposition || ''; delete w.deposition; }
-      if (w.fontSize === undefined) w.fontSize = 11;
-      if (w.color === undefined) w.color = '#e8e6d9';
-      if (w.photo === undefined) w.photo = '';
-    });
-    // Indices : image
-    c.proofs.forEach(p => {
-      if (!p.uid) p.uid = genUid('prf');
-      if (p.photo === undefined) p.photo = '';
-    });
+    state.dbEntries = dbArray;
+    if (state.currentView === 'database') renderDatabase();
   });
 }
 
-function genUid(prefix) {
-  return prefix + '_' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
+// Planificateur de sauvegarde (Debounce) pour éviter de saturer le réseau à chaque pixel bougé
+function scheduleSave() {
+  clearTimeout(state.saveTimer);
+  
+  const el = document.getElementById('saveIndicator');
+  const txt = document.getElementById('saveText');
+  if (el && txt) {
+    el.classList.remove('saved');
+    el.classList.add('saving');
+    txt.textContent = 'Synchronisation...';
+  }
+  
+  state.saveTimer = setTimeout(() => saveToStorage(), 400);
 }
 
+// Envoi des mutations locales vers le réseau GunDB + sauvegarde locale de secours
 function saveToStorage() {
   try {
     localStorage.setItem('lspd_cases', JSON.stringify(state.cases));
     localStorage.setItem('lspd_db', JSON.stringify(state.dbEntries));
+
+    // Envoi sélectif des entités modifiées vers la DB décentralisée
+    state.cases.forEach(c => {
+      if (c && c.id) lspdDB.get('cases').get(c.id).put(JSON.stringify(c));
+    });
+
+    state.dbEntries.forEach(d => {
+      if (d && d.id) lspdDB.get('dbEntries').get(d.id).put(JSON.stringify(d));
+    });
+
     showSaveIndicator();
   } catch(e) {
-    console.warn('[LSPD-CID] Erreur écriture localStorage:', e);
-    if (e && (e.name === 'QuotaExceededError' || e.code === 22)) {
-      alert('Espace de stockage plein ! Supprimez des images/vidéos du tableau ou exportez puis supprimez d\'anciens dossiers.');
-    }
+    console.error('[LSPD-CID] Échec de synchronisation réseau :', e);
   }
-}
-
-function scheduleSave() {
-  clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(() => saveToStorage(), 600);
 }
 
 function showSaveIndicator() {
   const el = document.getElementById('saveIndicator');
   const txt = document.getElementById('saveText');
   if (!el || !txt) return;
-  el.classList.remove('saved');
-  el.classList.add('saving');
-  txt.textContent = 'Sauvegarde...';
-  setTimeout(() => {
-    el.classList.remove('saving');
-    el.classList.add('saved');
-    state.lastSaveTime = new Date();
-    txt.textContent = 'Sauvegardé ' + formatTime(state.lastSaveTime);
-  }, 400);
+  el.classList.remove('saving');
+  el.classList.add('saved');
+  state.lastSaveTime = new Date();
+  txt.textContent = 'À jour (Réseau) ' + formatTime(state.lastSaveTime);
 }
 
-function formatTime(d) {
-  if (!d) return '';
-  return d.getHours().toString().padStart(2,'0') + ':' +
-         d.getMinutes().toString().padStart(2,'0');
-}
-
-// ===== NAVIGATION =====
-function showView(view) {
-  state.currentView = view;
-  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  document.getElementById('view-' + view)?.classList.add('active');
-  document.querySelectorAll('.nav-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.view === view);
-  });
-  if (view === 'cases') renderCasesList();
-  if (view === 'dashboard') updateDashboardStats();
-  if (view === 'database') renderDatabase();
-  if (view !== 'detail') hideFormatBar();
-}
-
-// ===== DASHBOARD =====
-function updateDashboardStats() {
-  const counts = { 'En cours': 0, 'Classé': 0, 'Cold case': 0 };
-  const gangs = new Set();
-  state.cases.forEach(c => {
-    if (counts[c.status] !== undefined) counts[c.status]++;
-    if (c.gang) gangs.add(c.gang);
-  });
-  const el = id => document.getElementById(id);
-  if (el('stat-en-cours')) el('stat-en-cours').textContent = counts['En cours'];
-  if (el('stat-classe')) el('stat-classe').textContent = counts['Classé'];
-  if (el('stat-cold')) el('stat-cold').textContent = counts['Cold case'];
-  if (el('stat-total')) el('stat-total').textContent = state.cases.length;
-  if (el('stat-gangs')) el('stat-gangs').textContent = gangs.size;
-}
-
-function updateGangFilter() {
-  const gangs = new Set();
-  state.cases.forEach(c => { if (c.gang) gangs.add(c.gang); });
-  state.dbEntries.forEach(d => { if (d.org) gangs.add(d.org); });
-  const select = document.getElementById('filterGang');
-  if (!select) return;
-  const currentVal = select.value;
-  select.innerHTML = '<option value="">Tous</option>';
-  Array.from(gangs).sort().forEach(g => {
-    select.innerHTML += `<option value="${escHtml(g)}">${escHtml(g)}</option>`;
-  });
-  select.value = currentVal;
-}
-
-// ===== CASES LIST =====
-function displayCaseType(c) {
-  if (c.type === 'Autre' && c.typeOther) return c.typeOther;
-  return c.type || '';
-}
-
-function renderCasesList() {
-  const container = document.getElementById('casesList');
-  if (!container) return;
-
-  const search = document.getElementById('searchInput')?.value?.toLowerCase() || '';
-  const statusF = document.getElementById('filterStatus')?.value || '';
-  const typeF = document.getElementById('filterType')?.value || '';
-  const gangF = document.getElementById('filterGang')?.value || '';
-
-  let filtered = state.cases.filter(c => {
-    if (search && !c.name.toLowerCase().includes(search) && !c.number.toLowerCase().includes(search)) return false;
-    if (statusF && c.status !== statusF) return false;
-    if (typeF && c.type !== typeF) return false;
-    if (gangF && c.gang !== gangF) return false;
-    return true;
-  }).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-
-  if (filtered.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-        <p>Aucun dossier trouvé</p>
-        <p class="empty-sub">Créez une nouvelle enquête pour commencer</p>
-        <button class="btn btn-primary" onclick="createNewCase()">Nouvelle enquête</button>
-      </div>`;
-    return;
-  }
-
-  container.innerHTML = filtered.map(c => {
-    const statusKey = statusClass(c.status);
-    const created = new Date(c.createdAt).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'});
-    const updated = new Date(c.updatedAt).toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'});
-    return `
-      <div class="case-card ${statusKey}" data-id="${c.id}" onclick="openCase('${c.id}')">
-        <div class="case-number">${escHtml(c.number)}</div>
-        <div class="case-info">
-          <div class="case-name">${escHtml(c.name)}</div>
-          <div class="case-meta">
-            <span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> ${created}</span>
-            <span>Modifié: ${updated}</span>
-          </div>
-          <div class="case-meta" style="margin-top:3px">
-            ${displayCaseType(c) ? `<span class="case-type-badge">${escHtml(displayCaseType(c))}</span>` : ''}
-            ${c.gang ? `<span class="case-gang-badge">${escHtml(c.gang)}</span>` : ''}
-          </div>
-        </div>
-        <span class="case-status-badge ${statusKey}">${escHtml(c.status || 'En cours')}</span>
-        <div class="case-actions" onclick="event.stopPropagation()">
-          <button class="icon-btn" onclick="duplicateCase('${c.id}')" title="Dupliquer">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          </button>
-          <button class="icon-btn danger" onclick="deleteCase('${c.id}')" title="Supprimer">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-          </button>
-        </div>
-      </div>`;
-  }).join('');
-}
-
-function statusClass(status) {
-  return (status || 'En cours').toLowerCase().replace(' ', '-').replace('é','e');
-}
-
-function filterCases() { renderCasesList(); }
-
-// ===== CASE CRUD =====
-function generateCaseNumber() {
-  const year = new Date().getFullYear();
-  const count = state.cases.filter(c => c.number.includes(year.toString())).length + 1;
-  return `LSPD-CID-${year}-${count.toString().padStart(4, '0')}`;
-}
-
+// ==========================================
+// 5. GESTION DES DOSSIERS (CASES)
+// ==========================================
 function createNewCase() {
-  document.getElementById('modalCreateCase').classList.add('active');
-  document.getElementById('newCaseName').value = '';
-  document.getElementById('newCaseType').value = 'Trafic de drogue';
-  document.getElementById('newCaseTypeOther').value = '';
-  document.getElementById('newCaseTypeOther').style.display = 'none';
-  document.getElementById('newCaseGang').value = '';
-  setTimeout(() => document.getElementById('newCaseName')?.focus(), 100);
-}
-
-function confirmCreateCase() {
-  const name = document.getElementById('newCaseName').value.trim() || 'Nouvelle enquête';
-  const type = document.getElementById('newCaseType').value;
-  const typeOther = document.getElementById('newCaseTypeOther').value.trim();
-  const gang = document.getElementById('newCaseGang').value.trim();
-
+  const number = 'CASE-' + Math.floor(1000 + Math.random() * 9000);
   const newCase = {
-    id: 'case_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6),
-    number: generateCaseNumber(),
-    name,
-    type,
-    typeOther: type === 'Autre' ? typeOther : '',
-    gang,
+    id: 'case_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+    number: number,
+    title: 'Nouvelle Enquête',
+    description: 'Description de l\'affaire...',
     status: 'En cours',
-    notes: '',
+    gang: 'Aucun',
     createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    elements: [],
-    drawings: [],
     suspects: [],
     proofs: [],
-    timeline: [],
     witnesses: [],
+    timeline: [],
+    board: {
+      items: [],
+      links: []
+    }
   };
 
-  state.cases.unshift(newCase);
+  state.cases.push(newCase);
   saveToStorage();
-  closeModal('modalCreateCase');
-  updateDashboardStats();
-  updateGangFilter();
-  renderCasesList();
   openCase(newCase.id);
 }
 
 function openCase(id) {
-  const c = state.cases.find(x => x.id === id);
-  if (!c) return;
   state.currentCaseId = id;
-  state.currentCase = c;
+  state.currentCase = state.cases.find(c => c.id === id);
+  if (!state.currentCase) return;
+
+  // Réinitialisation de la caméra du tableau d'enquête
   state.zoom = 1;
   state.panX = 0;
   state.panY = 0;
+  state.selected = null;
   state.undoStack = [];
   state.redoStack = [];
-  state.selected = null;
 
-  showView('detail');
-
-  document.getElementById('breadcrumbName').textContent = c.number + ' — ' + c.name;
-  document.getElementById('caseName').value = c.name || '';
-  document.getElementById('caseType').value = c.type || 'Trafic de drogue';
-  const otherInput = document.getElementById('caseTypeOther');
-  otherInput.value = c.typeOther || '';
-  otherInput.style.display = (c.type === 'Autre') ? 'block' : 'none';
-  document.getElementById('caseGang').value = c.gang || '';
-  document.getElementById('caseNotes').value = c.notes || '';
-
-  document.querySelectorAll('.status-option').forEach(btn => {
-    btn.classList.toggle('active', btn.textContent.trim() === (c.status || 'En cours'));
-  });
+  // Mise à jour de l'UI de l'affaire
+  document.getElementById('caseTitleDisplay').textContent = state.currentCase.title;
+  document.getElementById('caseNumberDisplay').textContent = state.currentCase.number;
+  
+  // Remplissage des champs d'édition d'en-tête
+  document.getElementById('editCaseTitle').value = state.currentCase.title;
+  document.getElementById('editCaseStatus').value = state.currentCase.status;
+  document.getElementById('editCaseGang').value = state.currentCase.gang;
+  document.getElementById('editCaseDesc').value = state.currentCase.description;
 
   renderBoard();
   renderSuspects();
   renderProofs();
   renderTimeline();
   renderWitnesses();
-  updateZoomDisplay();
-  hideFormatBar();
+
+  showView('detail');
 }
 
-function onCaseTypeChange() {
-  const sel = document.getElementById('caseType');
-  const other = document.getElementById('caseTypeOther');
-  other.style.display = sel.value === 'Autre' ? 'block' : 'none';
-  saveCurrentCase();
-}
-
-function saveCurrentCase() {
+function saveCaseDetails() {
   if (!state.currentCase) return;
-  const c = state.currentCase;
-  c.name = document.getElementById('caseName').value;
-  c.type = document.getElementById('caseType').value;
-  c.typeOther = c.type === 'Autre' ? document.getElementById('caseTypeOther').value : '';
-  c.gang = document.getElementById('caseGang').value;
-  c.notes = document.getElementById('caseNotes').value;
-  c.updatedAt = new Date().toISOString();
-  document.getElementById('breadcrumbName').textContent = c.number + ' — ' + c.name;
-  scheduleSave();
-}
+  state.currentCase.title = document.getElementById('editCaseTitle').value;
+  state.currentCase.status = document.getElementById('editCaseStatus').value;
+  state.currentCase.gang = document.getElementById('editCaseGang').value;
+  state.currentCase.description = document.getElementById('editCaseDesc').value;
 
-function setCaseStatus(status) {
-  if (!state.currentCase) return;
-  state.currentCase.status = status;
-  document.querySelectorAll('.status-option').forEach(btn => {
-    btn.classList.toggle('active', btn.textContent.trim() === status);
-  });
+  document.getElementById('caseTitleDisplay').textContent = state.currentCase.title;
+  
+  pushUndo();
   scheduleSave();
-}
-
-function duplicateCase(id) {
-  const src = state.cases.find(c => c.id === id);
-  if (!src) return;
-  const copy = JSON.parse(JSON.stringify(src));
-  copy.id = 'case_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
-  copy.number = generateCaseNumber();
-  copy.name = copy.name + ' (copie)';
-  copy.status = 'En cours';
-  copy.createdAt = new Date().toISOString();
-  copy.updatedAt = new Date().toISOString();
-  copy.elements.forEach(e => e.id = e.id + '_copy');
-  copy.drawings.forEach(d => d.id = d.id + '_copy');
-  state.cases.unshift(copy);
-  saveToStorage();
-  updateDashboardStats();
-  updateGangFilter();
-  renderCasesList();
 }
 
 function deleteCase(id) {
   const c = state.cases.find(x => x.id === id);
   if (!c) return;
-  showConfirm(`Supprimer le dossier <strong>${escHtml(c.number)}</strong> ?<br><br>Cette action est irréversible.`, () => {
+  
+  showConfirm(`Supprimer définitivement l'affaire <strong>${escHtml(c.number)}</strong> ?<br><br><span style="color:var(--accent-red)">Attention : Cette action effacera le dossier instantanément pour TOUS les agents connectés.</span>`, () => {
     state.cases = state.cases.filter(x => x.id !== id);
+    
+    // Purge de la référence sur le réseau GunDB
+    lspdDB.get('cases').get(id).put(null);
+
     if (state.currentCaseId === id) {
       state.currentCaseId = null;
       state.currentCase = null;
@@ -444,1480 +297,482 @@ function deleteCase(id) {
   });
 }
 
-// ===================================================================
-// SUSPECTS — Prénom, Nom, Alias, Description, Dangerosité (+ Inconnue),
-//            Carte d'identité (image), Fiche -> tableau, Voir le profil
-// ===================================================================
-function renderSuspects() {
-  const container = document.getElementById('suspectsList');
-  if (!container || !state.currentCase) return;
-  const suspects = state.currentCase.suspects || [];
-  if (suspects.length === 0) {
-    container.innerHTML = '<div class="list-empty">Aucun suspect enregistré</div>';
-    return;
-  }
-  container.innerHTML = suspects.map((s, i) => `
-    <div class="list-item">
-      <div class="list-item-num">${i + 1}</div>
-      <div class="list-item-body">
-        <div class="list-item-fields">
-          <input class="list-item-field" value="${escHtml(s.firstName)}" placeholder="Prénom..."
-            onchange="updateSuspect(${i},'firstName',this.value)">
-          <input class="list-item-field" value="${escHtml(s.lastName)}" placeholder="Nom..."
-            onchange="updateSuspect(${i},'lastName',this.value)">
-        </div>
-        <input class="list-item-field" value="${escHtml(s.alias)}" placeholder="Alias / Surnom..."
-          onchange="updateSuspect(${i},'alias',this.value)">
-        <textarea class="list-item-field" rows="2" placeholder="Description..."
-          onchange="updateSuspect(${i},'description',this.value)">${escHtml(s.description)}</textarea>
-        <div class="dangerosity-bar">
-          <span style="font-size:9px;color:var(--text-muted);min-width:70px">Dangerosité</span>
-          <select class="list-item-field" style="flex:1" onchange="updateSuspect(${i},'danger',parseInt(this.value))">
-            <option value="0" ${!s.danger ? 'selected':''}>Inconnue</option>
-            <option value="1" ${s.danger===1?'selected':''}>1 — Faible</option>
-            <option value="2" ${s.danger===2?'selected':''}>2 — Modérée</option>
-            <option value="3" ${s.danger===3?'selected':''}>3 — Élevée</option>
-            <option value="4" ${s.danger===4?'selected':''}>4 — Forte</option>
-            <option value="5" ${s.danger===5?'selected':''}>5 — Extrême</option>
-          </select>
-        </div>
-        <div class="card-photo-row">
-          ${s.photo
-            ? `<img class="card-photo-thumb" src="${s.photo}" alt="Carte d'identité" onclick="openProfile('suspect','${s.uid}')">`
-            : `<div class="card-photo-placeholder">Pas de carte d'identité</div>`}
-          <div class="card-photo-actions">
-            <button class="btn btn-sm btn-ghost" onclick="importListImage('suspects',${i})">
-              ${s.photo ? 'Changer la carte' : 'Importer carte d\'identité'}
-            </button>
-            ${s.photo ? `<button class="btn btn-sm btn-ghost" style="color:var(--danger)" onclick="removeListImage('suspects',${i})">Retirer</button>` : ''}
-          </div>
-        </div>
-        <div class="list-item-actions">
-          <button class="btn btn-sm" onclick="addCardToBoard('suspect','${s.uid}')" title="Ajouter une fiche résumée sur le tableau d'enquêteur (carte d'identité requise)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-            Fiche → tableau
-          </button>
-          <button class="btn btn-sm btn-ghost" onclick="openProfile('suspect','${s.uid}')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            Voir le profil
-          </button>
-        </div>
-      </div>
-      <button class="list-item-delete" onclick="removeSuspect(${i})">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>`).join('');
-}
+// ==========================================
+// 6. MODULE DU TABLEAU D'ENQUÊTE (BOARD)
+// ==========================================
+function initBoard() {
+  const wrapper = document.getElementById('boardWrapper');
+  const content = document.getElementById('boardContent');
+  if (!wrapper || !content) return;
 
-function addSuspect() {
-  if (!state.currentCase) return;
-  if (!state.currentCase.suspects) state.currentCase.suspects = [];
-  state.currentCase.suspects.push({ uid: genUid('sus'), firstName: '', lastName: '', alias: '', description: '', danger: 0, photo: '' });
-  renderSuspects();
-  scheduleSave();
-}
+  // Intercepter la molette pour gérer le zoom progressif centrable
+  wrapper.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const zoomFactor = 1.1;
+    const oldZoom = state.zoom;
+    
+    if (e.deltaY < 0) state.zoom = Math.min(state.zoom * zoomFactor, 3);
+    else state.zoom = Math.max(state.zoom / zoomFactor, 0.2);
 
-function updateSuspect(i, field, value) {
-  if (state.currentCase?.suspects?.[i]) {
-    state.currentCase.suspects[i][field] = value;
-    refreshBoardCards();
-    scheduleSave();
-  }
-}
+    // Ajustement du panoramique pour zoomer précisément sur le pointeur de la souris
+    const rect = wrapper.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
 
-function getDangerLabel(v) { return ['Inconnue','Faible','Modérée','Élevée','Forte','Extrême'][v] || 'Inconnue'; }
-function getDangerColor(v) { return ['#5a5848','#2a8a4a','#c8a84b','#b86b28','#cc442a','#cc2a2a'][v] || '#5a5848'; }
+    state.panX = mouseX - (mouseX - state.panX) * (state.zoom / oldZoom);
+    state.panY = mouseY - (mouseY - state.panY) * (state.zoom / oldZoom);
 
-function removeSuspect(i) {
-  if (!state.currentCase?.suspects) return;
-  const s = state.currentCase.suspects[i];
-  state.currentCase.suspects.splice(i, 1);
-  // Retirer les fiches liées sur le tableau
-  if (s?.uid) {
-    state.currentCase.elements = state.currentCase.elements.filter(e => !(e.type === 'card' && e.refId === s.uid));
-    renderBoard();
-  }
-  renderSuspects();
-  scheduleSave();
-}
+    applyBoardTransform();
+  }, { passive: false });
 
-// ===================================================================
-// TÉMOIGNAGES — Prénom, Nom, Rôle, Témoignage (taille/couleur), Image,
-//               Fiche -> tableau, Ouvrir le témoignage
-// ===================================================================
-function renderWitnesses() {
-  const container = document.getElementById('witnessesList');
-  if (!container || !state.currentCase) return;
-  const wits = state.currentCase.witnesses || [];
-  if (wits.length === 0) {
-    container.innerHTML = '<div class="list-empty">Aucun témoignage enregistré</div>';
-    return;
-  }
-  container.innerHTML = wits.map((w, i) => `
-    <div class="list-item witness-item">
-      <div class="list-item-num">${i + 1}</div>
-      <div class="list-item-body">
-        <div class="list-item-fields">
-          <input class="list-item-field" value="${escHtml(w.firstName)}" placeholder="Prénom du témoin..."
-            onchange="updateWitness(${i},'firstName',this.value)">
-          <input class="list-item-field" value="${escHtml(w.lastName)}" placeholder="Nom du témoin..."
-            onchange="updateWitness(${i},'lastName',this.value)">
-        </div>
-        <input class="list-item-field" value="${escHtml(w.role)}" placeholder="Rôle dans l'enquête..."
-          onchange="updateWitness(${i},'role',this.value)">
-        <div class="testimony-toolbar">
-          <span style="font-size:9px;color:var(--text-muted)">Témoignage</span>
-          <select class="list-item-field" style="width:64px" onchange="updateWitness(${i},'fontSize',parseInt(this.value))" title="Taille du texte">
-            ${[9,10,11,12,13,14,16,18,20,24].map(sz => `<option value="${sz}" ${w.fontSize===sz?'selected':''}>${sz}px</option>`).join('')}
-          </select>
-          <div class="mini-colors">
-            ${['#e8e6d9','#f7e896','#cc2a2a','#4aba6a','#6a9ad4','#f39c12'].map(col =>
-              `<button class="mini-color ${w.color===col?'active':''}" style="background:${col}" onclick="updateWitness(${i},'color','${col}')" title="Couleur du texte"></button>`).join('')}
-          </div>
-        </div>
-        <textarea class="list-item-field testimony-text" rows="4" placeholder="Témoignage de la personne..."
-          style="font-size:${w.fontSize||11}px;color:${w.color||'#e8e6d9'}"
-          onchange="updateWitness(${i},'testimony',this.value)">${escHtml(w.testimony)}</textarea>
-        <div class="card-photo-row">
-          ${w.photo
-            ? `<img class="card-photo-thumb" src="${w.photo}" alt="Photo témoin" onclick="openProfile('witness','${w.uid}')">`
-            : `<div class="card-photo-placeholder">Pas d'image</div>`}
-          <div class="card-photo-actions">
-            <button class="btn btn-sm btn-ghost" onclick="importListImage('witnesses',${i})">
-              ${w.photo ? 'Changer l\'image' : 'Importer une image'}
-            </button>
-            ${w.photo ? `<button class="btn btn-sm btn-ghost" style="color:var(--danger)" onclick="removeListImage('witnesses',${i})">Retirer</button>` : ''}
-          </div>
-        </div>
-        <div class="list-item-actions">
-          <button class="btn btn-sm" onclick="addCardToBoard('witness','${w.uid}')" title="Ajouter une fiche résumée du témoignage sur le tableau">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-            Fiche → tableau
-          </button>
-          <button class="btn btn-sm btn-ghost" onclick="openProfile('witness','${w.uid}')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            Ouvrir le témoignage
-          </button>
-        </div>
-      </div>
-      <button class="list-item-delete" onclick="removeWitness(${i})">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>`).join('');
-}
+  // Événements pointeurs de manipulation de l'espace (Souris & Trackpad)
+  wrapper.addEventListener('mousedown', (e) => {
+    if (e.button === 1 || state.currentTool === 'pan' || e.target === wrapper || e.target === content || e.target.classList.contains('links-svg')) {
+      state.drawing = { type: 'pan', startX: e.clientX, startY: e.clientY, initX: state.panX, initY: state.panY };
+      wrapper.style.cursor = 'grabbing';
+      return;
+    }
+  });
 
-function addWitness() {
-  if (!state.currentCase) return;
-  if (!state.currentCase.witnesses) state.currentCase.witnesses = [];
-  state.currentCase.witnesses.push({ uid: genUid('wit'), firstName: '', lastName: '', role: '', testimony: '', fontSize: 11, color: '#e8e6d9', photo: '' });
-  renderWitnesses();
-  scheduleSave();
-}
+  document.addEventListener('mousemove', (e) => {
+    if (state.drawing && state.drawing.type === 'pan') {
+      const dx = e.clientX - state.drawing.startX;
+      const dy = e.clientY - state.drawing.startY;
+      state.panX = state.drawing.initX + dx;
+      state.panY = state.drawing.initY + dy;
+      applyBoardTransform();
+      return;
+    }
+    handleItemDragAndResize(e);
+  });
 
-function updateWitness(i, field, value) {
-  if (state.currentCase?.witnesses?.[i]) {
-    state.currentCase.witnesses[i][field] = value;
-    if (field === 'fontSize' || field === 'color') renderWitnesses();
-    refreshBoardCards();
-    scheduleSave();
-  }
-}
-
-function removeWitness(i) {
-  if (!state.currentCase?.witnesses) return;
-  const w = state.currentCase.witnesses[i];
-  state.currentCase.witnesses.splice(i, 1);
-  if (w?.uid) {
-    state.currentCase.elements = state.currentCase.elements.filter(e => !(e.type === 'card' && e.refId === w.uid));
-    renderBoard();
-  }
-  renderWitnesses();
-  scheduleSave();
-}
-
-// ===================================================================
-// INDICES — Description, Lieu, Date, Image, Fiche -> tableau
-// ===================================================================
-function renderProofs() {
-  const container = document.getElementById('proofsList');
-  if (!container || !state.currentCase) return;
-  const proofs = state.currentCase.proofs || [];
-  if (proofs.length === 0) {
-    container.innerHTML = '<div class="list-empty">Aucun indice enregistré</div>';
-    return;
-  }
-  container.innerHTML = proofs.map((p, i) => `
-    <div class="list-item">
-      <div class="list-item-num">${i + 1}</div>
-      <div class="list-item-body">
-        <input class="list-item-field" value="${escHtml(p.description)}" placeholder="Description de l'indice..."
-          onchange="updateProof(${i},'description',this.value)">
-        <div class="list-item-fields">
-          <input class="list-item-field" value="${escHtml(p.location)}" placeholder="Lieu de découverte..."
-            onchange="updateProof(${i},'location',this.value)">
-          <input class="list-item-field" value="${escHtml(p.date)}" placeholder="Date..."
-            onchange="updateProof(${i},'date',this.value)">
-        </div>
-        <div class="card-photo-row">
-          ${p.photo
-            ? `<img class="card-photo-thumb" src="${p.photo}" alt="Photo indice" onclick="openProfile('proof','${p.uid}')">`
-            : `<div class="card-photo-placeholder">Pas d'image</div>`}
-          <div class="card-photo-actions">
-            <button class="btn btn-sm btn-ghost" onclick="importListImage('proofs',${i})">
-              ${p.photo ? 'Changer l\'image' : 'Importer une image'}
-            </button>
-            ${p.photo ? `<button class="btn btn-sm btn-ghost" style="color:var(--danger)" onclick="removeListImage('proofs',${i})">Retirer</button>` : ''}
-          </div>
-        </div>
-        <div class="list-item-actions">
-          <button class="btn btn-sm" onclick="addCardToBoard('proof','${p.uid}')" title="Ajouter une fiche de l'indice sur le tableau">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-            Fiche → tableau
-          </button>
-          <button class="btn btn-sm btn-ghost" onclick="openProfile('proof','${p.uid}')">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-            Voir le détail
-          </button>
-        </div>
-      </div>
-      <button class="list-item-delete" onclick="removeProof(${i})">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>`).join('');
-}
-
-function addProof() {
-  if (!state.currentCase) return;
-  if (!state.currentCase.proofs) state.currentCase.proofs = [];
-  state.currentCase.proofs.push({ uid: genUid('prf'), description: '', location: '', date: '', photo: '' });
-  renderProofs();
-  scheduleSave();
-}
-
-function updateProof(i, field, value) {
-  if (state.currentCase?.proofs?.[i]) {
-    state.currentCase.proofs[i][field] = value;
-    refreshBoardCards();
-    scheduleSave();
-  }
-}
-
-function removeProof(i) {
-  if (!state.currentCase?.proofs) return;
-  const p = state.currentCase.proofs[i];
-  state.currentCase.proofs.splice(i, 1);
-  if (p?.uid) {
-    state.currentCase.elements = state.currentCase.elements.filter(e => !(e.type === 'card' && e.refId === p.uid));
-    renderBoard();
-  }
-  renderProofs();
-  scheduleSave();
-}
-
-// ===== IMAGES DES FICHES (suspects / témoignages / indices) =====
-function importListImage(list, index) {
-  state.pendingImageTarget = { list, index };
-  document.getElementById('hiddenCardImageInput').click();
-}
-
-function handleCardImageUpload(event) {
-  const file = event.target.files[0];
-  event.target.value = '';
-  if (!file || !state.pendingImageTarget || !state.currentCase) return;
-  const target = state.pendingImageTarget;
-  state.pendingImageTarget = null;
-  downscaleImageFile(file, 700, (dataUrl) => {
-    const arr = state.currentCase[target.list];
-    if (arr && arr[target.index]) {
-      arr[target.index].photo = dataUrl;
-      if (target.list === 'suspects') renderSuspects();
-      if (target.list === 'witnesses') renderWitnesses();
-      if (target.list === 'proofs') renderProofs();
-      refreshBoardCards();
+  document.addEventListener('mouseup', () => {
+    if (state.drawing && state.drawing.type === 'pan') {
+      wrapper.style.cursor = state.currentTool === 'pan' ? 'grab' : 'default';
+    }
+    state.drawing = null;
+    if (state.dragging || state.resizing || state.rotating) {
+      state.dragging = null;
+      state.resizing = null;
+      state.rotating = null;
       scheduleSave();
     }
   });
 }
 
-function removeListImage(list, index) {
-  if (!state.currentCase?.[list]?.[index]) return;
-  state.currentCase[list][index].photo = '';
-  if (list === 'suspects') renderSuspects();
-  if (list === 'witnesses') renderWitnesses();
-  if (list === 'proofs') renderProofs();
-  refreshBoardCards();
+function applyBoardTransform() {
+  const content = document.getElementById('boardContent');
+  if (content) {
+    content.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  }
+}
+
+// --- Rendu complet des Items & Fils de connexion ---
+function renderBoard() {
+  if (state.currentView !== 'detail' || !state.currentCase) return;
+  const content = document.getElementById('boardContent');
+  if (!content) return;
+
+  // Préservation ou création des calques de fond (SVG pour les liens)
+  let svg = content.querySelector('.links-svg');
+  if (!svg) {
+    svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'links-svg');
+    content.appendChild(svg);
+  }
+  svg.innerHTML = ''; // Clear des lignes existantes
+
+  // Suppression propre des items orphelins du DOM pour éviter la duplication
+  const currentItemIds = (state.currentCase.board.items || []).map(i => i.id);
+  content.querySelectorAll('.board-item').forEach(el => {
+    if (!currentItemIds.includes(el.dataset.id)) el.remove();
+  });
+
+  const items = state.currentCase.board.items || [];
+  const links = state.currentCase.board.links || [];
+
+  // Rendu de chaque composant du tableau
+  items.forEach(item => {
+    let el = content.querySelector(`.board-item[data-id="${item.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = `board-item ${item.type}-item`;
+      el.dataset.id = item.id;
+      setupItemInteractionEvents(el, item);
+      content.appendChild(el);
+    }
+
+    // Mise à jour structurelle et positionnelle
+    el.style.left = `${item.x}px`;
+    el.style.top = `${item.y}px`;
+    el.style.width = item.w ? `${item.w}px` : '';
+    el.style.height = item.h ? `${item.h}px` : '';
+    el.style.transform = `rotate(${item.rotation || 0}deg)`;
+    el.style.zIndex = item.zIndex || 10;
+
+    if (state.selected && state.selected.id === item.id) el.classList.add('selected');
+    else el.classList.remove('selected');
+
+    // Injection de gabarits HTML selon la nature de la carte d'enquête
+    injectItemTemplate(el, item);
+  });
+
+  // Rendu géométrique des liaisons filaires (Lignes Rouges de l'enquête)
+  links.forEach(link => {
+    const fromItem = items.find(i => i.id === link.from);
+    const toItem = items.find(i => i.id === link.to);
+    if (!fromItem || !toItem) return;
+
+    // Calcul géométrique du centre des boites d'éléments pour ancrer les lignes
+    const fW = fromItem.w || 200, fH = fromItem.h || 150;
+    const tW = toItem.w || 200, tH = toItem.h || 150;
+    const x1 = fromItem.x + fW / 2;
+    const y1 = fromItem.y + fH / 2;
+    const x2 = toItem.x + tW / 2;
+    const y2 = toItem.y + tH / 2;
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('class', 'board-link-group');
+    g.dataset.from = link.from;
+    g.dataset.to = link.to;
+
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', x1);
+    line.setAttribute('y1', y1);
+    line.setAttribute('x2', x2);
+    line.setAttribute('y2', y2);
+    line.setAttribute('stroke', link.color || '#cc2a2a');
+    line.setAttribute('stroke-width', (link.thickness || 3) * (state.selected === link ? 1.5 : 1));
+    if (link.style === 'dashed') line.setAttribute('stroke-dasharray', '8,5');
+
+    // Détecteur de clic étendu sur le fil pour faciliter sa sélection
+    const hitline = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    hitline.setAttribute('x1', x1); hitline.setAttribute('y1', y1);
+    hitline.setAttribute('x2', x2); hitline.setAttribute('y2', y2);
+    hitline.setAttribute('stroke', 'transparent');
+    hitline.setAttribute('stroke-width', 15);
+    hitline.style.cursor = 'pointer';
+
+    hitline.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.selected = link;
+      renderBoard();
+      openFormatBar('link', link);
+    });
+
+    hitline.addEventListener('contextmenu', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      state.ctxTargetId = `${link.from}___${link.to}`;
+      state.ctxTargetKind = 'link';
+      showContextMenu(e.clientX, e.clientY);
+    });
+
+    g.appendChild(line);
+    g.appendChild(hitline);
+    svg.appendChild(g);
+  });
+}
+
+// Injecteur de gabarits internes
+function injectItemTemplate(el, item) {
+  if (item.type === 'postit') {
+    el.className = `board-item postit-item color-${item.color || 'yellow'}`;
+    el.innerHTML = `<textarea placeholder="Écrire une note...">${escHtml(item.content || '')}</textarea>`;
+    const tx = el.querySelector('textarea');
+    tx.style.color = item.textColor || '';
+    tx.style.fontSize = item.fontSize ? `${item.fontSize}px` : '';
+    tx.oninput = (e) => { item.content = e.target.value; scheduleSave(); };
+  } 
+  else if (item.type === 'photo') {
+    el.innerHTML = `
+      <div class="photo-frame">
+        <img src="${item.src || 'assets/placeholder-suspect.jpg'}" draggable="false">
+        <div class="photo-caption" contenteditable="true" placeholder="Légende...">${escHtml(item.caption || '')}</div>
+      </div>
+      <div class="resize-handle"></div><div class="rotate-handle"></div>`;
+    el.querySelector('.photo-caption').oninput = (e) => { item.caption = e.target.innerText; scheduleSave(); };
+  }
+  else if (item.type === 'text') {
+    el.innerHTML = `<div class="text-block-inner" contenteditable="true" placeholder="Texte libre...">${item.content || ''}</div>`;
+    const inner = el.querySelector('.text-block-inner');
+    inner.style.color = item.textColor || '#ffffff';
+    inner.style.fontSize = item.fontSize ? `${item.fontSize}px` : '20px';
+    inner.style.fontWeight = item.fontWeight || 'normal';
+    inner.oninput = (e) => { item.content = e.target.innerHTML; scheduleSave(); };
+  }
+}
+
+// --- Système d'interactions physiques de la souris sur les cartes ---
+function setupItemInteractionEvents(el, item) {
+  el.addEventListener('mousedown', (e) => {
+    if (state.currentTool === 'pan' || e.button === 1) return;
+    
+    // Détection d'ancrage de lien
+    if (state.currentTool === 'link') {
+      e.stopPropagation();
+      if (!state.drawing) {
+        state.drawing = { type: 'link-connect', fromId: item.id };
+        el.classList.add('link-source');
+      } else if (state.drawing.type === 'link-connect' && state.drawing.fromId !== item.id) {
+        createNewLinkBetweenItems(state.drawing.fromId, item.id);
+        document.querySelector('.link-source')?.classList.remove('link-source');
+        state.drawing = null;
+      }
+      return;
+    }
+
+    e.stopPropagation();
+    state.selected = item;
+    openFormatBar(item.type, item);
+    renderBoard();
+
+    // Tri de la profondeur visuelle (Mise au premier plan de l'élément cliqué)
+    const items = state.currentCase.board.items || [];
+    const maxZ = items.reduce((max, i) => Math.max(max, i.zIndex || 10), 10);
+    item.zIndex = maxZ + 1;
+    el.style.zIndex = item.zIndex;
+
+    // Détection poignée de redimensionnement
+    if (e.target.classList.contains('resize-handle')) {
+      state.resizing = { item, startX: e.clientX, startY: e.clientY, startW: item.w || 200, startH: item.h || 150 };
+      return;
+    }
+    // Détection poignée de rotation
+    if (e.target.classList.contains('rotate-handle')) {
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      state.rotating = { item, cx, cy, startAngle: item.rotation || 0, startMouseAngle: Math.atan2(e.clientY - cy, e.clientX - cx) };
+      return;
+    }
+
+    // Comportement par défaut : Drag & Drop de l'élément entier
+    if (e.target.tagName !== 'TEXTAREA' && !e.target.hasAttribute('contenteditable')) {
+      state.dragging = { item, startX: e.clientX, startY: e.clientY, initX: item.x, initY: item.y };
+    }
+  });
+
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    state.ctxTargetId = item.id;
+    state.ctxTargetKind = 'item';
+    showContextMenu(e.clientX, e.clientY);
+  });
+}
+
+function handleItemDragAndResize(e) {
+  if (state.dragging) {
+    const dx = (e.clientX - state.dragging.startX) / state.zoom;
+    const dy = (e.clientY - state.dragging.startY) / state.zoom;
+    state.dragging.item.x = state.dragging.initX + dx;
+    state.dragging.item.y = state.dragging.initY + dy;
+    
+    const el = document.querySelector(`.board-item[data-id="${state.dragging.item.id}"]`);
+    if (el) {
+      el.style.left = `${state.dragging.item.x}px`;
+      el.style.top = `${state.dragging.item.y}px`;
+    }
+    // Rafraîchir les lignes pendant le déplacement de la boite
+    renderBoard();
+  }
+  else if (state.resizing) {
+    const dx = (e.clientX - state.resizing.startX) / state.zoom;
+    const dy = (e.clientY - state.resizing.startY) / state.zoom;
+    state.resizing.item.w = Math.max(state.resizing.startW + dx, 80);
+    state.resizing.item.h = Math.max(state.resizing.startH + dy, 60);
+    renderBoard();
+  }
+  else if (state.rotating) {
+    const angle = Math.atan2(e.clientY - state.rotating.cy, e.clientX - state.rotating.cx);
+    const diff = angle - state.rotating.startMouseAngle;
+    state.rotating.item.rotation = state.rotating.startAngle + diff * (180 / Math.PI);
+    renderBoard();
+  }
+}
+
+// Ajout d'objets sur l'espace de travail
+function addBoardItem(type) {
+  if (!state.currentCase) return;
+  pushUndo();
+
+  // Positionnement au centre relatif de la vue caméra actuelle
+  const wrapper = document.getElementById('boardWrapper');
+  const cx = (wrapper.clientWidth / 2 - state.panX) / state.zoom - 100;
+  const cy = (wrapper.clientHeight / 2 - state.panY) / state.zoom - 75;
+
+  const newItem = {
+    id: 'item_' + Date.now() + '_' + Math.random().toString(36).substr(2,4),
+    type: type,
+    x: cx,
+    y: cy,
+    zIndex: 10,
+    rotation: 0
+  };
+
+  if (type === 'postit') {
+    newItem.w = 180; newItem.h = 180;
+    newItem.color = state.postitColors[state.postitColorIndex % state.postitColors.length];
+    state.postitColorIndex++;
+    newItem.content = '';
+  } else if (type === 'photo') {
+    newItem.w = 220; newItem.h = 240;
+    newItem.src = ''; newItem.caption = '';
+    // Déclencheur immédiat du sélecteur de fichier d'image pour confort d'utilisation
+    state.pendingImageTarget = newItem.id;
+    setTimeout(() => document.getElementById('boardImageFileInput')?.click(), 50);
+  } else if (type === 'text') {
+    newItem.w = 250; newItem.h = 60;
+    newItem.content = 'Nouveau texte';
+    newItem.fontSize = 24;
+    newItem.textColor = '#ffffff';
+  }
+
+  if (!state.currentCase.board.items) state.currentCase.board.items = [];
+  state.currentCase.board.items.push(newItem);
+  
+  renderBoard();
   scheduleSave();
 }
 
-// Réduit une image pour ne pas saturer le localStorage
-function downscaleImageFile(file, maxDim, cb) {
+function createNewLinkBetweenItems(fromId, toId) {
+  if (!state.currentCase) return;
+  if (!state.currentCase.board.links) state.currentCase.board.links = [];
+  
+  // Anti-duplication des liens existants
+  const linkExists = state.currentCase.board.links.some(l => (l.from === fromId && l.to === toId) || (l.from === toId && l.to === fromId));
+  if (linkExists) return;
+
+  const newLink = { from: fromId, to: toId, color: '#cc2a2a', style: 'solid', thickness: 3 };
+  state.currentCase.board.links.push(newLink);
+  pushUndo();
+  renderBoard();
+  scheduleSave();
+}
+
+function triggerBoardImageUpload(e) {
+  const file = e.target.files?.[0];
+  if (file) importImageFileToBoard(file);
+  e.target.value = '';
+}
+
+function importImageFileToBoard(file) {
   const reader = new FileReader();
-  reader.onload = (e) => {
-    const img = new Image();
-    img.onload = () => {
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        const ratio = Math.min(maxDim / width, maxDim / height);
-        width = Math.round(width * ratio);
-        height = Math.round(height * ratio);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-      cb(canvas.toDataURL('image/jpeg', 0.85));
-    };
-    img.onerror = () => cb(e.target.result);
-    img.src = e.target.result;
+  reader.onload = (event) => {
+    const base64 = event.target.result;
+    if (state.pendingImageTarget) {
+      // Assignation sur une boite photo déjà créée à la volée
+      const item = state.currentCase.board.items.find(i => i.id === state.pendingImageTarget);
+      if (item) item.src = base64;
+      state.pendingImageTarget = null;
+    } else {
+      // Création spontanée par copier-coller ou glisser-déposer de fichier
+      pushUndo();
+      const wrapper = document.getElementById('boardWrapper');
+      const cx = (wrapper.clientWidth / 2 - state.panX) / state.zoom - 110;
+      const cy = (wrapper.clientHeight / 2 - state.panY) / state.zoom - 120;
+      state.currentCase.board.items.push({
+        id: 'item_' + Date.now(),
+        type: 'photo',
+        x: cx, y: cy, w: 220, h: 240, rotation: 0, zIndex: 12,
+        src: base64, caption: file.name || ''
+      });
+    }
+    renderBoard();
+    scheduleSave();
   };
   reader.readAsDataURL(file);
 }
 
-// ===== PROFIL (modal) =====
-function findByUid(uid) {
-  if (!state.currentCase) return null;
-  return state.currentCase.suspects.find(s => s.uid === uid)
-      || state.currentCase.witnesses.find(w => w.uid === uid)
-      || state.currentCase.proofs.find(p => p.uid === uid)
-      || null;
-}
-
-function openProfile(kind, uid) {
-  const c = state.currentCase;
-  if (!c) return;
-  const title = document.getElementById('profileTitle');
-  const body = document.getElementById('profileBody');
-
-  if (kind === 'suspect') {
-    const s = c.suspects.find(x => x.uid === uid);
-    if (!s) return;
-    title.textContent = 'Profil suspect';
-    body.innerHTML = `
-      <div class="profile-view">
-        ${s.photo ? `<img class="profile-photo" src="${s.photo}" alt="Carte d'identité">` : '<div class="profile-photo-empty">Pas de carte d\'identité</div>'}
-        <div class="profile-name">${escHtml((s.firstName + ' ' + s.lastName).trim() || 'Suspect inconnu')}</div>
-        ${s.alias ? `<div class="profile-alias">"${escHtml(s.alias)}"</div>` : ''}
-        <div class="profile-row"><span>Dangerosité</span><strong style="color:${getDangerColor(s.danger||0)}">${getDangerLabel(s.danger||0)}${s.danger ? ' (' + s.danger + '/5)' : ''}</strong></div>
-        ${s.description ? `<div class="profile-desc">${escHtml(s.description)}</div>` : '<div class="profile-desc" style="color:var(--text-muted)">Aucune description</div>'}
-      </div>`;
-  } else if (kind === 'witness') {
-    const w = c.witnesses.find(x => x.uid === uid);
-    if (!w) return;
-    title.textContent = 'Témoignage';
-    body.innerHTML = `
-      <div class="profile-view">
-        ${w.photo ? `<img class="profile-photo" src="${w.photo}" alt="Photo témoin">` : ''}
-        <div class="profile-name">${escHtml((w.firstName + ' ' + w.lastName).trim() || 'Témoin inconnu')}</div>
-        ${w.role ? `<div class="profile-alias">Rôle : ${escHtml(w.role)}</div>` : ''}
-        <div class="profile-testimony" style="font-size:${w.fontSize||11}px;color:${w.color||'#e8e6d9'}">${escHtml(w.testimony) || '<span style="color:var(--text-muted)">Aucun témoignage saisi</span>'}</div>
-      </div>`;
-  } else if (kind === 'proof') {
-    const p = c.proofs.find(x => x.uid === uid);
-    if (!p) return;
-    title.textContent = 'Indice';
-    body.innerHTML = `
-      <div class="profile-view">
-        ${p.photo ? `<img class="profile-photo" src="${p.photo}" alt="Photo indice">` : ''}
-        <div class="profile-name">${escHtml(p.description || 'Indice')}</div>
-        ${p.location ? `<div class="profile-row"><span>Lieu</span><strong>${escHtml(p.location)}</strong></div>` : ''}
-        ${p.date ? `<div class="profile-row"><span>Date</span><strong>${escHtml(p.date)}</strong></div>` : ''}
-      </div>`;
-  }
-  openModal('modalProfile');
-}
-
-// ===== TIMELINE =====
-function renderTimeline() {
-  const container = document.getElementById('timelineList');
-  if (!container || !state.currentCase) return;
-  const events = state.currentCase.timeline || [];
-  if (events.length === 0) {
-    container.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:20px;font-size:11px;letter-spacing:1px">Aucun événement enregistré</div>';
-    return;
-  }
-  container.innerHTML = events.map((ev, i) => `
-    <div class="timeline-item ${i === events.length - 1 ? 'active' : ''}">
-      <div class="timeline-dot"></div>
-      <div class="timeline-body">
-        <div class="timeline-date">${escHtml(ev.date)}</div>
-        <textarea class="timeline-event" rows="2"
-          onchange="updateTimeline(${i},'event',this.value)">${escHtml(ev.event)}</textarea>
-        <button class="btn btn-sm btn-ghost" style="margin-top:3px;font-size:9px;color:var(--danger)" onclick="removeTimeline(${i})">
-          Supprimer
-        </button>
-      </div>
-    </div>`).join('');
-}
-
-function addTimelineEvent() {
-  if (!state.currentCase) return;
-  if (!state.currentCase.timeline) state.currentCase.timeline = [];
-  const today = new Date().toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric'});
-  state.currentCase.timeline.push({ date: today, event: '' });
-  renderTimeline();
-  scheduleSave();
-}
-
-function updateTimeline(i, field, value) {
-  if (state.currentCase?.timeline?.[i]) {
-    state.currentCase.timeline[i][field] = value;
-    scheduleSave();
-  }
-}
-
-function removeTimeline(i) {
-  if (!state.currentCase?.timeline) return;
-  state.currentCase.timeline.splice(i, 1);
-  renderTimeline();
-  scheduleSave();
-}
-
-// ===== NOTES TABS =====
-function switchTab(tab) {
-  document.querySelectorAll('.notes-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
-  document.querySelectorAll('.notes-section').forEach(s => s.classList.toggle('active', s.id === 'tab-' + tab));
-}
-
-// ===================================================================
-// TABLEAU D'ENQUÊTEUR (BOARD)
-// ===================================================================
-function initBoard() {
-  const wrapper = document.getElementById('boardWrapper');
-  if (!wrapper) return;
-
-  wrapper.addEventListener('mousedown', boardMouseDown);
-  wrapper.addEventListener('mousemove', boardMouseMove);
-  wrapper.addEventListener('mouseup', boardMouseUp);
-  wrapper.addEventListener('mouseleave', boardMouseUp);
-
-  // MOLETTE = ZOOM / DÉZOOM (centré sur le curseur)
-  wrapper.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const rect = wrapper.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    const factor = e.deltaY > 0 ? 0.9 : 1.1;
-    const newZoom = Math.max(0.2, Math.min(3, state.zoom * factor));
-    if (newZoom === state.zoom) return;
-    // Zoom vers le curseur
-    state.panX = mx - (mx - state.panX) * (newZoom / state.zoom);
-    state.panY = my - (my - state.panY) * (newZoom / state.zoom);
-    state.zoom = newZoom;
-    applyBoardTransform();
-    updateZoomDisplay();
-    positionFormatBar();
-  }, { passive: false });
-
-  // Empêche l'autoscroll du clic molette
-  wrapper.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
-
-  // Suppr / Retour arrière / Échap
-  document.addEventListener('keydown', (e) => {
-    if (state.currentView !== 'detail') return;
-    if (e.key === 'Delete' || e.key === 'Backspace') {
-      const a = document.activeElement;
-      if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.isContentEditable)) return;
-      e.preventDefault();
-      deleteSelected();
-    }
-    if (e.key === 'Escape') {
-      deselectAll();
-      document.getElementById('helpPanel')?.classList.remove('active');
-    }
-  });
-
-  // Menu contextuel (clic droit)
-  wrapper.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    const el = e.target.closest('.board-element');
-    const svgShape = e.target.closest('#svgLayer [data-id]');
-    if (el && el.dataset.id) {
-      state.ctxTargetId = el.dataset.id;
-      state.ctxTargetKind = 'element';
-      selectElement(el.dataset.id);
-      showContextMenu(e.clientX, e.clientY);
-    } else if (svgShape && svgShape.dataset.id) {
-      state.ctxTargetId = svgShape.dataset.id;
-      state.ctxTargetKind = 'drawing';
-      selectDrawing(svgShape.dataset.id);
-      showContextMenu(e.clientX, e.clientY);
-    }
-  });
-
-  // Glisser-déposer une image sur le tableau
-  wrapper.addEventListener('dragover', (e) => { e.preventDefault(); });
-  wrapper.addEventListener('drop', (e) => {
-    e.preventDefault();
-    if (!state.currentCase) return;
-    const file = e.dataTransfer?.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      const rect = wrapper.getBoundingClientRect();
-      const bx = (e.clientX - rect.left - state.panX) / state.zoom;
-      const by = (e.clientY - rect.top - state.panY) / state.zoom;
-      importImageFileToBoard(file, bx, by);
-    }
-  });
-}
-
-function toBoardCoords(e, rect) {
-  return {
-    x: (e.clientX - rect.left - state.panX) / state.zoom,
-    y: (e.clientY - rect.top - state.panY) / state.zoom,
-  };
-}
-
-function boardMouseDown(e) {
-  const wrapper = document.getElementById('boardWrapper');
-  const transform = document.getElementById('boardTransform');
-  if (!wrapper || !transform) return;
-
-  // SHIFT + CLIC GAUCHE ou CLIC MOLETTE = déplacer la vue (pan)
-  if ((e.button === 0 && e.shiftKey) || e.button === 1) {
-    e.preventDefault();
-    state.dragging = { type: 'pan', startX: e.clientX, startY: e.clientY, origX: state.panX, origY: state.panY };
-    wrapper.style.cursor = 'grabbing';
-    return;
-  }
-
-  if (e.button !== 0) return;
-  const rect = wrapper.getBoundingClientRect();
-  const tool = state.currentTool;
-
-  if (tool === 'pan') {
-    state.dragging = { type: 'pan', startX: e.clientX, startY: e.clientY, origX: state.panX, origY: state.panY };
-    wrapper.style.cursor = 'grabbing';
-    return;
-  }
-
-  if (tool === 'select') {
-    const clickedEl = e.target.closest('.board-element');
-    const svgShape = e.target.closest('#svgLayer [data-id]');
-    if (clickedEl && (e.target.closest('.resize-handle') || e.target.closest('.rotate-handle'))) {
-      // Géré par les poignées
-    } else if (clickedEl && clickedEl.dataset.id) {
-      // Géré par setupElementDrag (stopPropagation), fallback :
-      selectElement(clickedEl.dataset.id);
-    } else if (svgShape && svgShape.dataset.id) {
-      // Sélection d'un trait / flèche / cercle
-      selectDrawing(svgShape.dataset.id);
-    } else {
-      deselectAll();
-    }
-    return;
-  }
-
-  if (tool === 'postit') {
-    const p = toBoardCoords(e, rect);
-    addPostit(p.x, p.y);
-    setTool('select');
-    return;
-  }
-
-  if (tool === 'text') {
-    const p = toBoardCoords(e, rect);
-    addTextBox(p.x, p.y);
-    setTool('select');
-    return;
-  }
-
-  if (['arrow', 'line', 'circle'].includes(tool)) {
-    const p = toBoardCoords(e, rect);
-    state.drawing = { type: tool, startX: p.x, startY: p.y };
-    document.getElementById('svgLayer').classList.add('drawing-active');
-    return;
-  }
-}
-
-function boardMouseMove(e) {
-  if (!state.dragging && !state.drawing && !state.resizing && !state.rotating) return;
-  const wrapper = document.getElementById('boardWrapper');
-  if (!wrapper) return;
-  const rect = wrapper.getBoundingClientRect();
-
-  if (state.dragging?.type === 'pan') {
-    state.panX = state.dragging.origX + (e.clientX - state.dragging.startX);
-    state.panY = state.dragging.origY + (e.clientY - state.dragging.startY);
-    applyBoardTransform();
-    positionFormatBar();
-  } else if (state.dragging?.type === 'move') {
-    const dx = (e.clientX - state.dragging.startX) / state.zoom;
-    const dy = (e.clientY - state.dragging.startY) / state.zoom;
-    const el = document.querySelector(`.board-element[data-id="${state.dragging.id}"]`);
-    if (el) {
-      el.style.left = (state.dragging.origX + dx) + 'px';
-      el.style.top = (state.dragging.origY + dy) + 'px';
-    }
-    positionFormatBar();
-  } else if (state.resizing) {
-    handleResizeMove(e);
-  } else if (state.rotating) {
-    handleRotateMove(e);
-  } else if (state.drawing) {
-    const p = toBoardCoords(e, rect);
-    updateDrawingPreview(p.x, p.y);
-  }
-}
-
-function boardMouseUp(e) {
-  const wrapper = document.getElementById('boardWrapper');
-  if (wrapper) wrapper.style.cursor = (state.currentTool === 'pan') ? 'grab' : '';
-
-  if (state.dragging?.type === 'move' && state.currentCase) {
-    const el = document.querySelector(`.board-element[data-id="${state.dragging.id}"]`);
-    if (el) {
-      const elem = state.currentCase.elements.find(x => x.id === state.dragging.id);
-      if (elem) {
-        elem.x = parseFloat(el.style.left);
-        elem.y = parseFloat(el.style.top);
-        scheduleSave();
-      }
-    }
-  }
-
-  if (state.resizing || state.rotating) scheduleSave();
-
-  if (state.drawing) {
-    const rect = wrapper?.getBoundingClientRect();
-    if (rect) {
-      const p = toBoardCoords(e, rect);
-      finishDrawing(p.x, p.y);
-    }
-    document.getElementById('svgLayer')?.classList.remove('drawing-active');
-  }
-
-  state.dragging = null;
-  state.resizing = null;
-  state.rotating = null;
-  state.drawing = null;
-}
-
-// ===== POIGNÉES DE REDIMENSIONNEMENT / ROTATION =====
-function initResizeHandles(wrapper, withRotate = true) {
-  const handles = ['nw','n','ne','e','se','s','sw','w'];
-  handles.forEach(h => {
-    const handle = document.createElement('div');
-    handle.className = `resize-handle ${h}`;
-    handle.dataset.handle = h;
-    handle.addEventListener('mousedown', (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      const el = handle.closest('.board-element');
-      if (!el) return;
-      const id = el.dataset.id;
-      const elem = state.currentCase?.elements?.find(x => x.id === id);
-      if (!elem) return;
-      saveUndoState();
-      state.resizing = {
-        id, handle: h,
-        startX: e.clientX, startY: e.clientY,
-        origW: elem.width, origH: elem.height,
-        origX: elem.x, origY: elem.y,
-      };
-    });
-    wrapper.appendChild(handle);
-  });
-
-  if (withRotate) {
-    const rotateHandle = document.createElement('div');
-    rotateHandle.className = 'rotate-handle';
-    rotateHandle.innerHTML = '&#8635;';
-    rotateHandle.title = 'Rotation';
-    rotateHandle.addEventListener('mousedown', (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-      const el = rotateHandle.closest('.board-element');
-      if (!el) return;
-      const id = el.dataset.id;
-      const elem = state.currentCase?.elements?.find(x => x.id === id);
-      if (!elem) return;
-      saveUndoState();
-      const cx = elem.x + elem.width / 2;
-      const cy = elem.y + elem.height / 2;
-      const rect = document.getElementById('boardWrapper').getBoundingClientRect();
-      const boardCx = rect.left + cx * state.zoom + state.panX;
-      const boardCy = rect.top + cy * state.zoom + state.panY;
-      const startAngle = Math.atan2(e.clientY - boardCy, e.clientX - boardCx);
-      state.rotating = { id, startAngle, origRotation: elem.rotation || 0, cx, cy };
-    });
-    wrapper.appendChild(rotateHandle);
-  }
-}
-
-function handleResizeMove(e) {
-  const elem = state.currentCase?.elements?.find(x => x.id === state.resizing.id);
-  const el = document.querySelector(`.board-element[data-id="${state.resizing.id}"]`);
-  if (!elem || !el) return;
-
-  const dx = (e.clientX - state.resizing.startX) / state.zoom;
-  const dy = (e.clientY - state.resizing.startY) / state.zoom;
-  const h = state.resizing.handle;
-
-  let newW = state.resizing.origW;
-  let newH = state.resizing.origH;
-  let newX = state.resizing.origX;
-  let newY = state.resizing.origY;
-
-  if (h.includes('e')) newW = Math.max(40, state.resizing.origW + dx);
-  if (h.includes('w')) { newW = Math.max(40, state.resizing.origW - dx); newX = state.resizing.origX + (state.resizing.origW - newW); }
-  if (h.includes('s')) newH = Math.max(30, state.resizing.origH + dy);
-  if (h.includes('n')) { newH = Math.max(30, state.resizing.origH - dy); newY = state.resizing.origY + (state.resizing.origH - newH); }
-
-  elem.width = newW; elem.height = newH; elem.x = newX; elem.y = newY;
-  el.style.left = newX + 'px';
-  el.style.top = newY + 'px';
-  el.style.width = newW + 'px';
-  el.style.height = newH + 'px';
-}
-
-function handleRotateMove(e) {
-  const elem = state.currentCase?.elements?.find(x => x.id === state.rotating.id);
-  const el = document.querySelector(`.board-element[data-id="${state.rotating.id}"]`);
-  if (!elem || !el) return;
-  const rect = document.getElementById('boardWrapper').getBoundingClientRect();
-  const angle = Math.atan2(
-    e.clientY - (rect.top + state.rotating.cy * state.zoom + state.panY),
-    e.clientX - (rect.left + state.rotating.cx * state.zoom + state.panX)
-  );
-  const newRot = state.rotating.origRotation + (angle - state.rotating.startAngle) * (180 / Math.PI);
-  elem.rotation = newRot;
-  el.style.transform = `rotate(${newRot}deg)`;
-}
-
-// ===== RENDU DU BOARD =====
-function renderBoard() {
-  const elementsLayer = document.getElementById('elementsLayer');
-  const svgLayer = document.getElementById('svgLayer');
-  if (!elementsLayer || !svgLayer || !state.currentCase) return;
-
-  elementsLayer.innerHTML = '';
-  const defs = svgLayer.querySelector('defs');
-  svgLayer.innerHTML = '';
-  if (defs) svgLayer.appendChild(defs);
-
-  (state.currentCase.elements || []).forEach(elem => {
-    if (elem.type === 'image') renderBoardImage(elem);
-    else if (elem.type === 'postit') renderBoardPostit(elem);
-    else if (elem.type === 'text') renderBoardText(elem);
-    else if (elem.type === 'video') renderBoardVideo(elem);
-    else if (elem.type === 'card') renderBoardCard(elem);
-  });
-
-  (state.currentCase.drawings || []).forEach(d => renderBoardDrawing(d));
-
-  applyBoardTransform();
-
-  // Restaurer la sélection visuelle
-  if (state.selected?.kind === 'element') {
-    document.querySelector(`.board-element[data-id="${state.selected.id}"]`)?.classList.add('selected');
-  } else if (state.selected?.kind === 'drawing') {
-    highlightDrawing(state.selected.id, true);
-  }
-}
-
-// Rafraîchit uniquement les fiches (après édition d'un suspect/témoin/indice)
-function refreshBoardCards() {
-  if (!state.currentCase) return;
-  if (state.currentCase.elements.some(e => e.type === 'card')) renderBoard();
-}
-
-function renderBoardImage(elem) {
-  const layer = document.getElementById('elementsLayer');
-  const wrapper = document.createElement('div');
-  wrapper.className = 'board-element board-img-wrapper';
-  wrapper.dataset.id = elem.id;
-  wrapper.style.cssText = `left:${elem.x}px;top:${elem.y}px;width:${elem.width}px;height:${elem.height}px;transform:rotate(${elem.rotation||0}deg)`;
-
-  const img = document.createElement('img');
-  img.src = elem.data;
-  img.style.cssText = 'width:100%;height:100%;object-fit:contain;display:block;pointer-events:none';
-  img.draggable = false;
-
-  wrapper.appendChild(img);
-  initResizeHandles(wrapper, true);
-  setupElementDrag(wrapper);
-  layer.appendChild(wrapper);
-}
-
-function renderBoardPostit(elem) {
-  const layer = document.getElementById('elementsLayer');
-  const postit = document.createElement('div');
-  postit.className = `board-element postit-element postit-${elem.color || 'yellow'}`;
-  postit.dataset.id = elem.id;
-  postit.style.cssText = `left:${elem.x}px;top:${elem.y}px;width:${elem.width || 160}px`;
-
-  const handle = document.createElement('div');
-  handle.className = 'postit-handle';
-  postit.appendChild(handle);
-
-  const content = document.createElement('div');
-  content.contentEditable = true;
-  content.className = 'postit-content';
-  content.textContent = elem.text || '';
-  content.style.cssText = `outline:none;min-height:40px;word-break:break-word;cursor:text;font-size:${elem.fontSize||13}px;color:${elem.textColor||'#1a1a2e'}`;
-  content.addEventListener('blur', () => {
-    const el = state.currentCase?.elements?.find(x => x.id === elem.id);
-    if (el) { el.text = content.textContent; scheduleSave(); }
-  });
-  content.addEventListener('mousedown', (e) => { if (state.currentTool === 'select') e.stopPropagation(); selectElement(elem.id, false); });
-  postit.appendChild(content);
-
-  setupElementDrag(postit);
-  layer.appendChild(postit);
-}
-
-function renderBoardText(elem) {
-  const layer = document.getElementById('elementsLayer');
-  const box = document.createElement('div');
-  box.className = 'board-element board-text-element';
-  box.dataset.id = elem.id;
-  box.style.cssText = `left:${elem.x}px;top:${elem.y}px`;
-
-  const content = document.createElement('div');
-  content.contentEditable = true;
-  content.className = 'board-text-content';
-  content.textContent = elem.text || '';
-  content.style.cssText = `outline:none;cursor:text;font-size:${elem.fontSize||14}px;color:${elem.color||'#f7e896'}`;
-  content.addEventListener('blur', () => {
-    const el = state.currentCase?.elements?.find(x => x.id === elem.id);
-    if (el) { el.text = content.textContent; scheduleSave(); }
-  });
-  content.addEventListener('mousedown', (e) => { if (state.currentTool === 'select') e.stopPropagation(); selectElement(elem.id, false); });
-  box.appendChild(content);
-
-  setupElementDrag(box);
-  layer.appendChild(box);
-}
-
-// ===== VIDÉO YOUTUBE SUR LE TABLEAU =====
-function renderBoardVideo(elem) {
-  const layer = document.getElementById('elementsLayer');
-  const wrapper = document.createElement('div');
-  wrapper.className = 'board-element board-video-wrapper';
-  wrapper.dataset.id = elem.id;
-  wrapper.style.cssText = `left:${elem.x}px;top:${elem.y}px;width:${elem.width}px;height:${elem.height}px`;
-
-  const bar = document.createElement('div');
-  bar.className = 'video-drag-bar';
-  bar.innerHTML = `
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><rect x="2" y="5" width="20" height="14" rx="3"/><polygon points="10 9 15 12 10 15" fill="currentColor" stroke="none"/></svg>
-    <span>VIDÉO YOUTUBE — glisser ici pour déplacer</span>`;
-  wrapper.appendChild(bar);
-
-  const iframe = document.createElement('iframe');
-  iframe.className = 'video-iframe';
-  iframe.src = `https://www.youtube-nocookie.com/embed/${elem.videoId}`;
-  iframe.setAttribute('frameborder', '0');
-  iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture');
-  iframe.setAttribute('allowfullscreen', '');
-  wrapper.appendChild(iframe);
-
-  initResizeHandles(wrapper, false);
-  setupElementDrag(wrapper, bar); // drag uniquement via la barre du haut
-  layer.appendChild(wrapper);
-}
-
-function openVideoModal() {
-  if (!state.currentCase) return;
-  document.getElementById('videoUrlInput').value = '';
-  openModal('modalVideo');
-  setTimeout(() => document.getElementById('videoUrlInput')?.focus(), 100);
-}
-
-function parseYouTubeId(url) {
-  if (!url) return null;
-  const m = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,15})/);
-  return m ? m[1] : null;
-}
-
-function confirmAddVideo() {
-  const url = document.getElementById('videoUrlInput').value.trim();
-  const videoId = parseYouTubeId(url);
-  if (!videoId) {
-    alert('Lien YouTube invalide. Exemples valides :\nhttps://www.youtube.com/watch?v=XXXX\nhttps://youtu.be/XXXX');
-    return;
-  }
-  if (!state.currentCase) return;
-  saveUndoState();
-  const center = getBoardCenter();
-  const elem = {
-    id: 'el_' + Date.now(),
-    type: 'video',
-    videoId,
-    x: center.x - 180,
-    y: center.y - 120,
-    width: 360,
-    height: 240,
-  };
-  state.currentCase.elements.push(elem);
-  renderBoardVideo(elem);
-  selectElement(elem.id);
-  closeModal('modalVideo');
-  scheduleSave();
-}
-
-// ===== FICHES (suspect / témoignage / indice) SUR LE TABLEAU =====
-function addCardToBoard(cardKind, refId) {
-  if (!state.currentCase) return;
-  const entry = findByUid(refId);
-  if (!entry) return;
-
-  // La fiche suspect nécessite la carte d'identité
-  if (cardKind === 'suspect' && !entry.photo) {
-    showConfirm('Impossible d\'ajouter la fiche : la <strong>carte d\'identité</strong> du suspect est requise.<br><br>Importez d\'abord une image de carte d\'identité pour ce suspect.');
-    return;
-  }
-
-  // Éviter les doublons
-  if (state.currentCase.elements.some(e => e.type === 'card' && e.refId === refId)) {
-    showConfirm('Cette fiche est déjà présente sur le tableau d\'enquêteur.');
-    return;
-  }
-
-  saveUndoState();
-  const center = getBoardCenter();
-  const elem = {
-    id: 'el_' + Date.now(),
-    type: 'card',
-    cardKind,
-    refId,
-    x: center.x - 95,
-    y: center.y - 110,
-    width: 190,
-    height: 220,
-  };
-  state.currentCase.elements.push(elem);
-  renderBoardCard(elem);
-  selectElement(elem.id);
-  scheduleSave();
-}
-
-function renderBoardCard(elem) {
-  const layer = document.getElementById('elementsLayer');
-  const c = state.currentCase;
-  if (!c) return;
-
-  let entry, headLabel, headClass, title, lines = [], photo = '', btnLabel = 'VOIR';
-  if (elem.cardKind === 'suspect') {
-    entry = c.suspects.find(s => s.uid === elem.refId);
-    headLabel = 'SUSPECT'; headClass = 'card-suspect';
-    if (entry) {
-      title = (entry.firstName + ' ' + entry.lastName).trim() || 'Suspect inconnu';
-      if (entry.alias) lines.push('"' + entry.alias + '"');
-      lines.push('Dangerosité : ' + getDangerLabel(entry.danger || 0));
-      photo = entry.photo;
-      btnLabel = 'VOIR LE PROFIL';
-    }
-  } else if (elem.cardKind === 'witness') {
-    entry = c.witnesses.find(w => w.uid === elem.refId);
-    headLabel = 'TÉMOIN'; headClass = 'card-witness';
-    if (entry) {
-      title = (entry.firstName + ' ' + entry.lastName).trim() || 'Témoin inconnu';
-      if (entry.role) lines.push(entry.role);
-      const t = (entry.testimony || '').trim();
-      if (t) lines.push(t.length > 60 ? t.slice(0, 60) + '…' : t);
-      photo = entry.photo;
-      btnLabel = 'OUVRIR LE TÉMOIGNAGE';
-    }
-  } else if (elem.cardKind === 'proof') {
-    entry = c.proofs.find(p => p.uid === elem.refId);
-    headLabel = 'INDICE'; headClass = 'card-proof';
-    if (entry) {
-      title = entry.description || 'Indice';
-      if (entry.location) lines.push('Lieu : ' + entry.location);
-      if (entry.date) lines.push('Date : ' + entry.date);
-      photo = entry.photo;
-      btnLabel = 'VOIR LE DÉTAIL';
-    }
-  }
-
-  const wrapper = document.createElement('div');
-  wrapper.className = `board-element board-card ${headClass}`;
-  wrapper.dataset.id = elem.id;
-  wrapper.style.cssText = `left:${elem.x}px;top:${elem.y}px;width:${elem.width}px;min-height:${elem.height}px`;
-
-  if (!entry) {
-    wrapper.innerHTML = `<div class="board-card-head">${headLabel}</div><div class="board-card-body" style="color:var(--text-muted)">Fiche supprimée</div>`;
-  } else {
-    const kindForProfile = elem.cardKind;
-    wrapper.innerHTML = `
-      <div class="board-card-pin"></div>
-      <div class="board-card-head">${headLabel}</div>
-      ${photo ? `<img class="board-card-photo" src="${photo}" draggable="false" alt="">` : ''}
-      <div class="board-card-body">
-        <div class="board-card-title">${escHtml(title)}</div>
-        ${lines.map(l => `<div class="board-card-line">${escHtml(l)}</div>`).join('')}
-      </div>
-      <button class="board-card-btn">${btnLabel}</button>`;
-    const btn = wrapper.querySelector('.board-card-btn');
-    btn.addEventListener('mousedown', (e) => e.stopPropagation());
-    btn.addEventListener('click', (e) => { e.stopPropagation(); openProfile(kindForProfile, elem.refId); });
-  }
-
-  initResizeHandles(wrapper, false);
-  setupElementDrag(wrapper);
-  layer.appendChild(wrapper);
-}
-
-// ===== DESSINS (traits / flèches / cercles) — AU PREMIER PLAN =====
-function renderBoardDrawing(d) {
-  const svgLayer = document.getElementById('svgLayer');
-  if (!svgLayer) return;
-
-  let shape;
-  if (d.type === 'arrow' || d.type === 'line') {
-    shape = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    shape.setAttribute('x1', d.x1);
-    shape.setAttribute('y1', d.y1);
-    shape.setAttribute('x2', d.x2);
-    shape.setAttribute('y2', d.y2);
-    shape.setAttribute('stroke-width', d.type === 'arrow' ? '2.5' : '2');
-    if (d.type === 'arrow') shape.setAttribute('marker-end', 'url(#arrowhead)');
-  } else if (d.type === 'circle') {
-    shape = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
-    shape.setAttribute('cx', (d.x1 + d.x2) / 2);
-    shape.setAttribute('cy', (d.y1 + d.y2) / 2);
-    shape.setAttribute('rx', Math.abs(d.x2 - d.x1) / 2);
-    shape.setAttribute('ry', Math.abs(d.y2 - d.y1) / 2);
-    shape.setAttribute('stroke-width', '2.5');
-  }
-  if (!shape) return;
-  shape.dataset.id = d.id;
-  shape.classList.add('board-drawing');
-  shape.setAttribute('stroke', '#cc2a2a');
-  shape.setAttribute('fill', d.type === 'circle' ? 'rgba(204,42,42,0.12)' : 'none');
-  svgLayer.appendChild(shape);
-}
-
-function highlightDrawing(id, on) {
-  const shape = document.getElementById('svgLayer')?.querySelector(`[data-id="${id}"]`);
-  if (!shape) return;
-  if (on) {
-    shape.setAttribute('stroke', '#e8c840');
-    if (shape.getAttribute('marker-end')) shape.setAttribute('marker-end', 'url(#arrowhead-select)');
-    shape.classList.add('drawing-selected');
-  } else {
-    shape.setAttribute('stroke', '#cc2a2a');
-    if (shape.getAttribute('marker-end')) shape.setAttribute('marker-end', 'url(#arrowhead)');
-    shape.classList.remove('drawing-selected');
-  }
-}
-
-function selectDrawing(id) {
-  deselectAll();
-  state.selected = { kind: 'drawing', id };
-  highlightDrawing(id, true);
-}
-
-// dragHandle facultatif : si fourni, seul cet élément permet le déplacement (ex : barre vidéo)
-function setupElementDrag(wrapper, dragHandle) {
-  const target = dragHandle || wrapper;
-  target.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    if (e.shiftKey) return; // Shift+clic = pan, géré par boardMouseDown
-    if (e.target.closest('.resize-handle') || e.target.closest('.rotate-handle')) return;
-    if (e.target.isContentEditable) return;
-    if (state.currentTool !== 'select') return;
-
-    const id = wrapper.dataset.id;
-    selectElement(id);
-
-    state.dragging = {
-      type: 'move',
-      id,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: wrapper.offsetLeft,
-      origY: wrapper.offsetTop,
-    };
-    e.stopPropagation();
-    e.preventDefault();
-  });
-}
-
-function selectElement(id, showFmt = true) {
-  deselectAll();
-  state.selected = { kind: 'element', id };
-  const el = document.querySelector(`.board-element[data-id="${id}"]`);
-  if (el) el.classList.add('selected');
-  const elem = state.currentCase?.elements?.find(x => x.id === id);
-  if (elem && (elem.type === 'text' || elem.type === 'postit')) {
-    showFormatBar(elem);
-  } else {
-    hideFormatBar();
-  }
-}
-
-function deselectAll() {
-  if (state.selected?.kind === 'drawing') highlightDrawing(state.selected.id, false);
-  state.selected = null;
-  document.querySelectorAll('.board-element.selected').forEach(e => e.classList.remove('selected'));
-  document.querySelectorAll('#svgLayer .drawing-selected').forEach(s => {
-    s.setAttribute('stroke', '#cc2a2a');
-    if (s.getAttribute('marker-end')) s.setAttribute('marker-end', 'url(#arrowhead)');
-    s.classList.remove('drawing-selected');
-  });
-  hideFormatBar();
-}
-
-// ===== SUPPRESSION (touche Suppr) — éléments ET dessins =====
-function deleteSelected() {
-  if (!state.currentCase || !state.selected) return;
-  saveUndoState();
-  if (state.selected.kind === 'element') {
-    state.currentCase.elements = state.currentCase.elements.filter(x => x.id !== state.selected.id);
-  } else if (state.selected.kind === 'drawing') {
-    state.currentCase.drawings = state.currentCase.drawings.filter(d => d.id !== state.selected.id);
-  }
-  state.selected = null;
-  renderBoard();
-  hideFormatBar();
-  scheduleSave();
-}
-
-function clearBoard() {
-  if (!state.currentCase) return;
-  showConfirm('Effacer tous les éléments du tableau d\'enquête ?', () => {
-    saveUndoState();
-    state.currentCase.elements = [];
-    state.currentCase.drawings = [];
-    state.selected = null;
-    renderBoard();
-    hideFormatBar();
-    scheduleSave();
-  });
-}
-
-// ===== AJOUT D'ÉLÉMENTS =====
-function getBoardCenter() {
-  const wrapper = document.getElementById('boardWrapper');
-  const rect = wrapper?.getBoundingClientRect();
-  return {
-    x: rect ? (rect.width / 2 - state.panX) / state.zoom : 400,
-    y: rect ? (rect.height / 2 - state.panY) / state.zoom : 300,
-  };
-}
-
-function addPhoto(dataUrl, x, y, w, h) {
-  if (!state.currentCase) return;
-  saveUndoState();
-  const id = 'el_' + Date.now();
-  const elem = {
-    id, type: 'image', data: dataUrl,
-    x: x - w / 2, y: y - h / 2,
-    width: w, height: h, rotation: 0,
-  };
-  state.currentCase.elements.push(elem);
-  renderBoardImage(elem);
-  selectElement(id);
-  scheduleSave();
-}
-
-function addPostit(x, y) {
-  if (!state.currentCase) return;
-  saveUndoState();
-  const color = state.postitColors[state.postitColorIndex];
-  const id = 'el_' + Date.now();
-  const elem = { id, type: 'postit', text: '', color, x: x - 80, y: y - 40, width: 160, fontSize: 13, textColor: '#1a1a2e' };
-  state.currentCase.elements.push(elem);
-  renderBoardPostit(elem);
-  selectElement(id);
-  // Focus direct pour écrire
-  setTimeout(() => document.querySelector(`.board-element[data-id="${id}"] .postit-content`)?.focus(), 50);
-  scheduleSave();
-}
-
-function addTextBox(x, y) {
-  if (!state.currentCase) return;
-  saveUndoState();
-  const id = 'el_' + Date.now();
-  const elem = { id, type: 'text', text: '', x: x - 50, y: y - 12, fontSize: 14, color: '#f7e896' };
-  state.currentCase.elements.push(elem);
-  renderBoardText(elem);
-  selectElement(id);
-  setTimeout(() => document.querySelector(`.board-element[data-id="${id}"] .board-text-content`)?.focus(), 50);
-  scheduleSave();
-}
-
-// ===== IMPORT D'IMAGE (bouton, I, glisser-déposer, Ctrl+V) =====
-function openPhotoPicker() {
-  if (!state.currentCase) return;
-  document.getElementById('hiddenPhotoInput').click();
-}
-
-function handlePhotoUpload(event) {
-  const file = event.target.files[0];
-  event.target.value = '';
-  if (!file) return;
-  importImageFileToBoard(file);
-}
-
-function importImageFileToBoard(file, bx, by) {
-  if (!state.currentCase) return;
-  downscaleImageFile(file, 1000, (dataUrl) => {
-    const img = new Image();
-    img.onload = () => {
-      // Taille d'affichage proportionnelle
-      const maxDisp = 300;
-      let w = img.width, h = img.height;
-      if (w > maxDisp || h > maxDisp) {
-        const r = Math.min(maxDisp / w, maxDisp / h);
-        w = Math.round(w * r); h = Math.round(h * r);
-      }
-      const center = getBoardCenter();
-      addPhoto(dataUrl, bx !== undefined ? bx : center.x, by !== undefined ? by : center.y, w, h);
-    };
-    img.onerror = () => {
-      const center = getBoardCenter();
-      addPhoto(dataUrl, bx !== undefined ? bx : center.x, by !== undefined ? by : center.y, 200, 150);
-    };
-    img.src = dataUrl;
-  });
-}
-
-// ===== DESSIN (aperçu + finalisation) =====
-function updateDrawingPreview(endX, endY) {
-  const svgLayer = document.getElementById('svgLayer');
-  if (!svgLayer) return;
-  svgLayer.querySelector('.preview-el')?.remove();
-
-  const preview = document.createElementNS('http://www.w3.org/2000/svg',
-    state.drawing.type === 'circle' ? 'ellipse' : 'line');
-  preview.classList.add('preview-el');
-
-  if (state.drawing.type === 'circle') {
-    preview.setAttribute('cx', (state.drawing.startX + endX) / 2);
-    preview.setAttribute('cy', (state.drawing.startY + endY) / 2);
-    preview.setAttribute('rx', Math.abs(endX - state.drawing.startX) / 2);
-    preview.setAttribute('ry', Math.abs(endY - state.drawing.startY) / 2);
-    preview.setAttribute('fill', 'rgba(204,42,42,0.12)');
-  } else {
-    preview.setAttribute('x1', state.drawing.startX);
-    preview.setAttribute('y1', state.drawing.startY);
-    preview.setAttribute('x2', endX);
-    preview.setAttribute('y2', endY);
-    preview.setAttribute('fill', 'none');
-    if (state.drawing.type === 'arrow') preview.setAttribute('marker-end', 'url(#arrowhead)');
-  }
-  preview.setAttribute('stroke', '#cc2a2a');
-  preview.setAttribute('stroke-width', state.drawing.type === 'arrow' ? '2.5' : '2');
-  preview.setAttribute('stroke-dasharray', '5,3');
-  preview.style.pointerEvents = 'none';
-  svgLayer.appendChild(preview);
-}
-
-function finishDrawing(endX, endY) {
-  const svgLayer = document.getElementById('svgLayer');
-  svgLayer?.querySelector('.preview-el')?.remove();
-
-  if (!state.currentCase) return;
-  const dx = Math.abs(endX - state.drawing.startX);
-  const dy = Math.abs(endY - state.drawing.startY);
-  if (dx < 5 && dy < 5) return;
-
-  saveUndoState();
-  const id = 'dr_' + Date.now();
-  const drawing = {
-    id, type: state.drawing.type,
-    x1: state.drawing.startX, y1: state.drawing.startY,
-    x2: endX, y2: endY,
-  };
-  state.currentCase.drawings.push(drawing);
-  renderBoardDrawing(drawing);
-  scheduleSave();
-}
-
-// ===== ZOOM / PAN =====
-function setZoom(z, cx, cy) {
-  const wrapper = document.getElementById('boardWrapper');
-  const rect = wrapper?.getBoundingClientRect();
-  const newZoom = Math.max(0.2, Math.min(3, z));
-  if (rect) {
-    const mx = cx !== undefined ? cx : rect.width / 2;
-    const my = cy !== undefined ? cy : rect.height / 2;
-    state.panX = mx - (mx - state.panX) * (newZoom / state.zoom);
-    state.panY = my - (my - state.panY) * (newZoom / state.zoom);
-  }
-  state.zoom = newZoom;
-  applyBoardTransform();
-  updateZoomDisplay();
-  positionFormatBar();
-}
-
-function zoomIn() { setZoom(state.zoom * 1.15); }
-function zoomOut() { setZoom(state.zoom / 1.15); }
-function resetZoom() { state.zoom = 1; state.panX = 0; state.panY = 0; applyBoardTransform(); updateZoomDisplay(); positionFormatBar(); }
-
-function updateZoomDisplay() {
-  const el = document.getElementById('zoomDisplay');
-  if (el) el.textContent = Math.round(state.zoom * 100) + '%';
-}
-
-function applyBoardTransform() {
-  const transform = document.getElementById('boardTransform');
-  if (transform) {
-    transform.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
-    transform.style.transformOrigin = '0 0';
-  }
-}
-
-// ===== OUTILS =====
-function setTool(tool) {
-  state.currentTool = tool;
-  document.querySelectorAll('.tool-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.tool === tool);
-  });
-  const wrapper = document.getElementById('boardWrapper');
-  if (!wrapper) return;
-  if (tool === 'pan') wrapper.style.cursor = 'grab';
-  else if (tool === 'select') wrapper.style.cursor = 'default';
-  else wrapper.style.cursor = 'crosshair';
-}
-
-function cyclePostitColor() {
-  state.postitColorIndex = (state.postitColorIndex + 1) % state.postitColors.length;
-  const colorMap = {
-    yellow: '#f7e896', pink: '#f4a7b9', blue: '#a7c7e7',
-    green: '#b4d7a4', orange: '#f5c07a', purple: '#d4b4e8'
-  };
-  const btn = document.getElementById('postitColorBtn');
-  if (btn) btn.querySelector('div').style.background = colorMap[state.postitColors[state.postitColorIndex]];
-}
-
-// ===== BARRE DE FORMAT (taille + couleur du texte) =====
+// ==========================================
+// 7. BARRE FORMATIQUE DYNAMIQUE (CONTEXTUELLE)
+// ==========================================
 function initFormatBar() {
-  const colorsDiv = document.getElementById('fmtColors');
-  if (!colorsDiv) return;
-  colorsDiv.innerHTML = TEXT_COLORS.map(c =>
-    `<button class="fmt-color" data-color="${c}" style="background:${c}" title="Couleur du texte"></button>`).join('');
-  colorsDiv.querySelectorAll('.fmt-color').forEach(btn => {
-    btn.addEventListener('mousedown', (e) => e.preventDefault()); // garde le focus texte
-    btn.addEventListener('click', () => fmtColor(btn.dataset.color));
+  const bar = document.getElementById('formatBar');
+  if (!bar) return;
+
+  bar.querySelector('.fb-btn-bold')?.addEventListener('click', () => {
+    if (!state.selected || state.selected.type !== 'text') return;
+    state.selected.fontWeight = state.selected.fontWeight === 'bold' ? 'normal' : 'bold';
+    renderBoard(); scheduleSave();
   });
-  // Empêche la barre de désélectionner l'élément
-  document.getElementById('formatBar')?.addEventListener('mousedown', (e) => e.stopPropagation());
+
+  bar.querySelector('.fb-btn-font-plus')?.addEventListener('click', () => {
+    if (!state.selected) return;
+    state.selected.fontSize = (state.selected.fontSize || (state.selected.type==='text'?24:16)) + 2;
+    renderBoard(); scheduleSave();
+  });
+
+  bar.querySelector('.fb-btn-font-minus')?.addEventListener('click', () => {
+    if (!state.selected) return;
+    state.selected.fontSize = Math.max((state.selected.fontSize || (state.selected.type==='text'?24:16)) - 2, 10);
+    renderBoard(); scheduleSave();
+  });
+
+  // Génération des cercles de palettes colorimétriques de l'inspecteur
+  const pText = bar.querySelector('.fb-palette-text');
+  if (pText) {
+    pText.innerHTML = TEXT_COLORS.map(c => `<div class="fb-color-dot" style="background:${c}" data-color="${c}"></div>`).join('');
+    pText.addEventListener('click', (e) => {
+      const dot = e.target.closest('.fb-color-dot');
+      if (!dot || !state.selected) return;
+      state.selected.textColor = dot.dataset.color;
+      renderBoard(); scheduleSave();
+    });
+  }
+
+  const pPostit = bar.querySelector('.fb-palette-postit');
+  if (pPostit) {
+    pPostit.addEventListener('click', (e) => {
+      const dot = e.target.closest('.fb-postit-dot');
+      if (!dot || !state.selected) return;
+      state.selected.color = dot.dataset.color;
+      renderBoard(); scheduleSave();
+    });
+  }
+
+  const pLink = bar.querySelector('.fb-palette-link');
+  if (pLink) {
+    pLink.addEventListener('click', (e) => {
+      const dot = e.target.closest('.fb-link-dot');
+      if (!dot || !state.selected) return;
+      state.selected.color = dot.dataset.color;
+      renderBoard(); scheduleSave();
+    });
+  }
+
+  bar.querySelector('.fb-btn-style-solid')?.addEventListener('click', () => {
+    if (state.selected && state.selected.from) { state.selected.style = 'solid'; renderBoard(); scheduleSave(); }
+  });
+  bar.querySelector('.fb-btn-style-dashed')?.addEventListener('click', () => {
+    if (state.selected && state.selected.from) { state.selected.style = 'dashed'; renderBoard(); scheduleSave(); }
+  });
+  bar.querySelector('.fb-btn-thick-plus')?.addEventListener('click', () => {
+    if (state.selected && state.selected.from) { state.selected.thickness = Math.min((state.selected.thickness||3)+1, 10); renderBoard(); scheduleSave(); }
+  });
+  bar.querySelector('.fb-btn-thick-minus')?.addEventListener('click', () => {
+    if (state.selected && state.selected.from) { state.selected.thickness = Math.max((state.selected.thickness||3)-1, 1); renderBoard(); scheduleSave(); }
+  });
 }
 
-function getSelectedTextElem() {
-  if (state.selected?.kind !== 'element' || !state.currentCase) return null;
-  const elem = state.currentCase.elements.find(x => x.id === state.selected.id);
-  if (elem && (elem.type === 'text' || elem.type === 'postit')) return elem;
-  return null;
-}
-
-function showFormatBar(elem) {
+function openFormatBar(kind, object) {
   const bar = document.getElementById('formatBar');
   if (!bar) return;
   bar.classList.add('active');
-  document.getElementById('fmtSizeVal').textContent = elem.fontSize || (elem.type === 'postit' ? 13 : 14);
-  const current = elem.type === 'postit' ? (elem.textColor || '#1a1a2e') : (elem.color || '#f7e896');
-  document.querySelectorAll('.fmt-color').forEach(b => b.classList.toggle('active', b.dataset.color === current));
-  positionFormatBar();
+  bar.dataset.mode = kind;
 }
 
-function positionFormatBar() {
-  const bar = document.getElementById('formatBar');
-  const elem = getSelectedTextElem();
-  if (!bar || !bar.classList.contains('active')) return;
-  if (!elem) { hideFormatBar(); return; }
-  const el = document.querySelector(`.board-element[data-id="${elem.id}"]`);
-  const wrapper = document.getElementById('boardWrapper');
-  if (!el || !wrapper) return;
-  const wRect = wrapper.getBoundingClientRect();
-  const eRect = el.getBoundingClientRect();
-  let left = eRect.left - wRect.left + eRect.width / 2 - bar.offsetWidth / 2;
-  let top = eRect.top - wRect.top - bar.offsetHeight - 10;
-  left = Math.max(6, Math.min(left, wRect.width - bar.offsetWidth - 6));
-  if (top < 6) top = eRect.bottom - wRect.top + 10;
-  bar.style.left = left + 'px';
-  bar.style.top = top + 'px';
-}
-
-function hideFormatBar() {
+function closeFormatBar() {
   document.getElementById('formatBar')?.classList.remove('active');
 }
 
-function fmtSize(delta) {
-  const elem = getSelectedTextElem();
-  if (!elem) return;
-  const cur = elem.fontSize || (elem.type === 'postit' ? 13 : 14);
-  elem.fontSize = Math.max(8, Math.min(64, cur + delta));
-  applyTextStyle(elem);
-  document.getElementById('fmtSizeVal').textContent = elem.fontSize;
-  scheduleSave();
-}
-
-function fmtColor(color) {
-  const elem = getSelectedTextElem();
-  if (!elem) return;
-  if (elem.type === 'postit') elem.textColor = color;
-  else elem.color = color;
-  applyTextStyle(elem);
-  document.querySelectorAll('.fmt-color').forEach(b => b.classList.toggle('active', b.dataset.color === color));
-  scheduleSave();
-}
-
-function applyTextStyle(elem) {
-  const el = document.querySelector(`.board-element[data-id="${elem.id}"]`);
-  if (!el) return;
-  const content = el.querySelector('.postit-content, .board-text-content');
-  if (!content) return;
-  content.style.fontSize = (elem.fontSize || 14) + 'px';
-  content.style.color = elem.type === 'postit' ? (elem.textColor || '#1a1a2e') : (elem.color || '#f7e896');
-  positionFormatBar();
-}
-
-// ===== AIDE / RACCOURCIS =====
-function toggleHelpPanel() {
-  document.getElementById('helpPanel')?.classList.toggle('active');
-}
-
-// ===== UNDO / REDO =====
-function saveUndoState() {
-  if (!state.currentCase) return;
-  state.undoStack.push({
-    elements: JSON.parse(JSON.stringify(state.currentCase.elements)),
-    drawings: JSON.parse(JSON.stringify(state.currentCase.drawings)),
-  });
-  if (state.undoStack.length > 50) state.undoStack.shift();
-  state.redoStack = [];
-}
-
-function undoAction() {
-  if (!state.currentCase || state.undoStack.length === 0) return;
-  state.redoStack.push({
-    elements: JSON.parse(JSON.stringify(state.currentCase.elements)),
-    drawings: JSON.parse(JSON.stringify(state.currentCase.drawings)),
-  });
-  const prev = state.undoStack.pop();
-  state.currentCase.elements = prev.elements;
-  state.currentCase.drawings = prev.drawings;
-  state.selected = null;
-  renderBoard();
-  hideFormatBar();
-  scheduleSave();
-}
-
-function redoAction() {
-  if (!state.currentCase || state.redoStack.length === 0) return;
-  state.undoStack.push({
-    elements: JSON.parse(JSON.stringify(state.currentCase.elements)),
-    drawings: JSON.parse(JSON.stringify(state.currentCase.drawings)),
-  });
-  const next = state.redoStack.pop();
-  state.currentCase.elements = next.elements;
-  state.currentCase.drawings = next.drawings;
-  state.selected = null;
-  renderBoard();
-  hideFormatBar();
-  scheduleSave();
-}
-
-// ===== MENU CONTEXTUEL =====
+// ==========================================
+// 8. CRÉATION DES MENUS CONTEXTUELS SOURIS
+// ==========================================
 function showContextMenu(x, y) {
   const menu = document.getElementById('contextMenu');
   if (!menu) return;
-  menu.style.left = Math.min(x, window.innerWidth - 180) + 'px';
-  menu.style.top = Math.min(y, window.innerHeight - 160) + 'px';
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
   menu.classList.add('active');
 }
 
@@ -1925,349 +780,530 @@ function hideContextMenu() {
   document.getElementById('contextMenu')?.classList.remove('active');
 }
 
-function ctxDeleteSelected() {
-  if (state.ctxTargetId && state.currentCase) {
-    saveUndoState();
-    if (state.ctxTargetKind === 'drawing') {
-      state.currentCase.drawings = state.currentCase.drawings.filter(d => d.id !== state.ctxTargetId);
-    } else {
-      state.currentCase.elements = state.currentCase.elements.filter(x => x.id !== state.ctxTargetId);
-    }
-    state.selected = null;
-    renderBoard();
-    hideFormatBar();
+function executeContextDelete() {
+  hideContextMenu();
+  if (!state.currentCase || !state.ctxTargetId) return;
+
+  pushUndo();
+  if (state.ctxTargetKind === 'item') {
+    state.currentCase.board.items = (state.currentCase.board.items || []).filter(i => i.id !== state.ctxTargetId);
+    // Nettoyer en cascade les fils liés à cet objet supprimé
+    state.currentCase.board.links = (state.currentCase.board.links || []).filter(l => l.from !== state.ctxTargetId && l.to !== state.ctxTargetId);
+    if (state.selected && state.selected.id === state.ctxTargetId) { state.selected = null; closeFormatBar(); }
+  } 
+  else if (state.ctxTargetKind === 'link') {
+    const [from, to] = state.ctxTargetId.split('___');
+    state.currentCase.board.links = (state.currentCase.board.links || []).filter(l => !(l.from === from && l.to === to));
+    if (state.selected && state.selected.from === from && state.selected.to === to) { state.selected = null; closeFormatBar(); }
+  }
+
+  state.ctxTargetId = null; state.ctxTargetKind = null;
+  renderBoard();
+  scheduleSave();
+}
+
+// ==========================================
+// 9. MODULES ANNEXES (SUSPECTS, PREUVES, TIMELINE)
+// ==========================================
+function renderSuspects() {
+  const container = document.getElementById('suspectsContainer');
+  if (!container || !state.currentCase) return;
+  container.innerHTML = (state.currentCase.suspects || []).map((s, idx) => `
+    <div class="card card-suspect unique-card-suspect">
+      <div class="card-delete-btn" onclick="deleteSuspect(${idx})">×</div>
+      <img src="${s.photo || 'assets/placeholder-suspect.jpg'}" class="suspect-avatar" onclick="triggerSuspectPhotoUpload(${idx})">
+      <input type="text" class="card-inline-input name-input" value="${escHtml(s.name)}" placeholder="Nom du suspect" oninput="updateSuspectField(${idx}, 'name', this.value)">
+      <div class="suspect-meta-row">
+        <strong>Statut :</strong>
+        <select class="card-inline-select" onchange="updateSuspectField(${idx}, 'status', this.value)">
+          <option value="En fuite" ${s.status==='En fuite'?'selected':''}>En fuite</option>
+          <option value="Détention" ${s.status==='Détention'?'selected':''}>Détention</option>
+          <option value="Inconnu" ${s.status==='Inconnu'?'selected':''}>Inconnu</option>
+          <option value="Abattu" ${s.status==='Abattu'?'selected':''}>Abattu</option>
+        </select>
+      </div>
+      <div class="suspect-meta-row">
+        <strong>Téléphone :</strong>
+        <input type="text" class="card-inline-input" value="${escHtml(s.phone || '')}" placeholder="N°" oninput="updateSuspectField(${idx}, 'phone', this.value)">
+      </div>
+      <textarea class="card-inline-textarea" placeholder="Notes, affiliations, véhicules..." oninput="updateSuspectField(${idx}, 'notes', this.value)">${escHtml(s.notes || '')}</textarea>
+    </div>
+  `).join('');
+}
+
+function addSuspect() {
+  if (!state.currentCase) return;
+  if (!state.currentCase.suspects) state.currentCase.suspects = [];
+  state.currentCase.suspects.push({ name: 'Nouveau Suspect', status: 'Inconnu', phone: '', notes: '', photo: '' });
+  renderSuspects(); scheduleSave();
+}
+
+function updateSuspectField(idx, field, val) {
+  if (state.currentCase?.suspects?.[idx]) {
+    state.currentCase.suspects[idx][field] = val;
     scheduleSave();
   }
-  hideContextMenu();
 }
 
-function ctxDuplicate() {
-  if (!state.currentCase || !state.ctxTargetId) { hideContextMenu(); return; }
-  if (state.ctxTargetKind === 'drawing') {
-    const d = state.currentCase.drawings.find(x => x.id === state.ctxTargetId);
-    if (d) {
-      saveUndoState();
-      const copy = JSON.parse(JSON.stringify(d));
-      copy.id = 'dr_' + Date.now();
-      copy.x1 += 30; copy.y1 += 30; copy.x2 += 30; copy.y2 += 30;
-      state.currentCase.drawings.push(copy);
-      renderBoardDrawing(copy);
-      scheduleSave();
-    }
-  } else {
-    const elem = state.currentCase.elements.find(x => x.id === state.ctxTargetId);
-    if (elem) {
-      saveUndoState();
-      const copy = JSON.parse(JSON.stringify(elem));
-      copy.id = 'el_' + Date.now();
-      copy.x += 30; copy.y += 30;
-      state.currentCase.elements.push(copy);
-      renderBoard();
-      selectElement(copy.id);
-      scheduleSave();
-    }
+function deleteSuspect(idx) {
+  if (state.currentCase?.suspects) {
+    state.currentCase.suspects.splice(idx, 1);
+    renderSuspects(); scheduleSave();
   }
-  hideContextMenu();
 }
 
-function ctxBringToFront() {
-  if (!state.currentCase || !state.ctxTargetId) { hideContextMenu(); return; }
-  const arr = state.currentCase.elements;
-  const idx = arr.findIndex(x => x.id === state.ctxTargetId);
-  if (idx >= 0) {
-    const [elem] = arr.splice(idx, 1);
-    arr.push(elem);
-    renderBoard();
-    selectElement(elem.id);
+function triggerSuspectPhotoUpload(idx) {
+  const input = document.getElementById('suspectImageFileInput');
+  if (!input) return;
+  input.onchange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        updateSuspectField(idx, 'photo', ev.target.result);
+        renderSuspects();
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+  input.click();
+}
+
+// --- MODULES PREUVES (PROOFS) ---
+function renderProofs() {
+  const container = document.getElementById('proofsContainer');
+  if (!container || !state.currentCase) return;
+  container.innerHTML = (state.currentCase.proofs || []).map((p, idx) => `
+    <div class="card proof-card unique-proof-card">
+      <div class="card-delete-btn" onclick="deleteProof(${idx})">×</div>
+      <input type="text" class="card-inline-input proof-title-input" value="${escHtml(p.title)}" placeholder="Réf Preuve" oninput="updateProofField(${idx}, 'title', this.value)">
+      <div class="suspect-meta-row">
+        <strong>Type :</strong>
+        <input type="text" class="card-inline-input" value="${escHtml(p.type || '')}" placeholder="ex: Arme, Empreinte" oninput="updateProofField(${idx}, 'type', this.value)">
+      </div>
+      <div class="suspect-meta-row">
+        <strong>Saisie par :</strong>
+        <input type="text" class="card-inline-input" value="${escHtml(p.agent || '')}" placeholder="Matricule" oninput="updateProofField(${idx}, 'agent', this.value)">
+      </div>
+      <textarea class="card-inline-textarea" placeholder="Description de l'indice et scellé..." oninput="updateProofField(${idx}, 'notes', this.value)">${escHtml(p.notes || '')}</textarea>
+    </div>
+  `).join('');
+}
+
+function addProof() {
+  if (!state.currentCase) return;
+  if (!state.currentCase.proofs) state.currentCase.proofs = [];
+  state.currentCase.proofs.push({ title: 'SCELLÉ N°', type: '', agent: '', notes: '' });
+  renderProofs(); scheduleSave();
+}
+
+function updateProofField(idx, field, val) {
+  if (state.currentCase?.proofs?.[idx]) {
+    state.currentCase.proofs[idx][field] = val;
     scheduleSave();
   }
-  hideContextMenu();
 }
 
-function ctxSendToBack() {
-  if (!state.currentCase || !state.ctxTargetId) { hideContextMenu(); return; }
-  const arr = state.currentCase.elements;
-  const idx = arr.findIndex(x => x.id === state.ctxTargetId);
-  if (idx >= 0) {
-    const [elem] = arr.splice(idx, 1);
-    arr.unshift(elem);
-    renderBoard();
-    selectElement(elem.id);
+function deleteProof(idx) {
+  if (state.currentCase?.proofs) {
+    state.currentCase.proofs.splice(idx, 1);
+    renderProofs(); scheduleSave();
+  }
+}
+
+// --- MODULE TIMELINE (FIL DES ÉVÉNEMENTS) ---
+function renderTimeline() {
+  const container = document.getElementById('timelineContainer');
+  if (!container || !state.currentCase) return;
+  container.innerHTML = (state.currentCase.timeline || []).map((t, idx) => `
+    <div class="timeline-item unique-timeline-item">
+      <div class="card-delete-btn" onclick="deleteTimelineItem(${idx})">×</div>
+      <input type="text" class="timeline-date-input" value="${escHtml(t.date)}" placeholder="JJ/MM/AAAA HH:MM" oninput="updateTimelineField(${idx}, 'date', this.value)">
+      <div class="timeline-content-box">
+        <input type="text" class="timeline-title-input" value="${escHtml(t.title)}" placeholder="Événement marquante" oninput="updateTimelineField(${idx}, 'title', this.value)">
+        <textarea placeholder="Détails du fait..." oninput="updateTimelineField(${idx}, 'desc', this.value)">${escHtml(t.desc || '')}</textarea>
+      </div>
+    </div>
+  `).join('');
+}
+
+function addTimelineItem() {
+  if (!state.currentCase) return;
+  if (!state.currentCase.timeline) state.currentCase.timeline = [];
+  state.currentCase.timeline.push({ date: '10/07/2026 22:00', title: 'Fait constaté', desc: '' });
+  renderTimeline(); scheduleSave();
+}
+
+function updateTimelineField(idx, field, val) {
+  if (state.currentCase?.timeline?.[idx]) {
+    state.currentCase.timeline[idx][field] = val;
     scheduleSave();
   }
-  hideContextMenu();
 }
 
-// ===== RACCOURCIS CLAVIER =====
-function handleKeyDown(e) {
-  const a = e.target;
-  if (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.isContentEditable) return;
+// --- MODULE TÉMOINS (WITNESSES) ---
+function renderWitnesses() {
+  const container = document.getElementById('witnessesContainer');
+  if (!container || !state.currentCase) return;
+  container.innerHTML = (state.currentCase.witnesses || []).map((w, idx) => `
+    <div class="card unique-witness-card">
+      <div class="card-delete-btn" onclick="deleteWitness(${idx})">×</div>
+      <input type="text" class="card-inline-input name-input" value="${escHtml(w.name)}" placeholder="Identité" oninput="updateWitnessField(${idx}, 'name', this.value)">
+      <div class="suspect-meta-row">
+        <strong>Contact :</strong>
+        <input type="text" class="card-inline-input" value="${escHtml(w.contact || '')}" placeholder="Téléphone / Adresse" oninput="updateWitnessField(${idx}, 'contact', this.value)">
+      </div>
+      <textarea class="card-inline-textarea" placeholder="Dépositions clés..." oninput="updateWitnessField(${idx}, 'statement', this.value)">${escHtml(w.statement || '')}</textarea>
+    </div>
+  `).join('');
+}
 
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undoAction(); return; }
-  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); redoAction(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveToStorage(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-    e.preventDefault();
-    if (state.currentView === 'detail' && state.selected) {
-      state.ctxTargetId = state.selected.id;
-      state.ctxTargetKind = state.selected.kind;
-      ctxDuplicate();
-    }
-    return;
+function addWitness() {
+  if (!state.currentCase) return;
+  if (!state.currentCase.witnesses) state.currentCase.witnesses = [];
+  state.currentCase.witnesses.push({ name: 'Nouveau Témoin', contact: '', statement: '' });
+  renderWitnesses(); scheduleSave();
+}
+
+function updateWitnessField(idx, field, val) {
+  if (state.currentCase?.witnesses?.[idx]) {
+    state.currentCase.witnesses[idx][field] = val;
+    scheduleSave();
   }
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-  if (state.currentView !== 'detail') return;
-  const k = e.key.toLowerCase();
-  if (k === 'v' || k === 's') setTool('select');
-  if (k === 'p' || k === 'h') setTool('pan');
-  if (k === 'i') openPhotoPicker();
-  if (k === 'y') openVideoModal();
-  if (k === 'n') setTool('postit');
-  if (k === 'a') setTool('arrow');
-  if (k === 'l') setTool('line');
-  if (k === 'c') setTool('circle');
-  if (k === 't') setTool('text');
-  if (e.key === '+' || e.key === '=') zoomIn();
-  if (e.key === '-') zoomOut();
-  if (e.key === '0') resetZoom();
 }
 
-// ===== MODALS =====
-function openModal(id) { document.getElementById(id)?.classList.add('active'); }
-function closeModal(id) { document.getElementById(id)?.classList.remove('active'); }
-
-let confirmCallback = null;
-function showConfirm(message, callback) {
-  document.getElementById('confirmMessage').innerHTML = message;
-  confirmCallback = callback || null;
-  openModal('modalConfirm');
+function deleteWitness(idx) {
+  if (state.currentCase?.witnesses) {
+    state.currentCase.witnesses.splice(idx, 1);
+    renderWitnesses(); scheduleSave();
+  }
 }
 
-function confirmAction() {
-  closeModal('modalConfirm');
-  if (confirmCallback) { confirmCallback(); confirmCallback = null; }
+function deleteTimelineItem(idx) {
+  if (state.currentCase?.timeline) {
+    state.currentCase.timeline.splice(idx, 1);
+    renderTimeline(); scheduleSave();
+  }
 }
 
-// ===== BASE SUSPECTS (DATABASE) =====
+// ==========================================
+// 10. BASE DE DONNÉES SYNCHRONISÉE (DATABASE)
+// ==========================================
 function renderDatabase() {
-  const container = document.getElementById('dbList');
-  if (!container) return;
+  const grid = document.getElementById('dbGrid');
+  if (!grid) return;
+  
+  const search = document.getElementById('dbSearchInput')?.value.toLowerCase() || '';
 
-  const search = document.getElementById('dbSearchInput')?.value?.toLowerCase() || '';
-  const typeF = document.getElementById('dbFilterType')?.value || '';
-
-  let filtered = state.dbEntries.filter(d => {
-    if (typeF && d.entryType !== typeF) return false;
-    if (search) {
-      const s = search.toLowerCase();
-      if (!(d.name||'').toLowerCase().includes(s) && !(d.alias||'').toLowerCase().includes(s) && !(d.org||'').toLowerCase().includes(s)) return false;
-    }
-    return true;
+  const filtered = state.dbEntries.filter(e => {
+    return (e.name || '').toLowerCase().includes(search) || 
+           (e.gang || '').toLowerCase().includes(search) || 
+           (e.danger || '').toLowerCase().includes(search);
   });
 
-  if (filtered.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-        <p>Aucune fiche dans la base</p>
-        <p class="empty-sub">Ajoutez des suspects ou organisations</p>
-      </div>`;
-    return;
-  }
-
-  container.innerHTML = filtered.map(d => `
-    <div class="db-card">
-      <div class="db-card-header">
-        <div>
-          <div class="db-card-name">${escHtml(d.name)}</div>
-          ${d.alias ? `<div class="db-card-alias">"${escHtml(d.alias)}"</div>` : ''}
-        </div>
-        <span class="db-card-type">${escHtml(d.entryType)}</span>
+  grid.innerHTML = filtered.map(e => `
+    <div class="db-row">
+      <div><strong>${escHtml(e.name)}</strong></div>
+      <div><span class="badge badge-gang">${escHtml(e.gang || 'Indépendant')}</span></div>
+      <div><span class="badge danger-${(e.danger || 'low').toLowerCase()}">${escHtml(e.danger || 'Faible')}</span></div>
+      <div style="font-size: 0.85rem; color: #a2a2ba;">${escHtml(e.records || 'Casier vierge')}</div>
+      <div style="text-align:right;">
+        <button class="btn btn-secondary btn-sm" style="padding:4px 8px;" onclick="deleteDbEntry('${e.id}')">Purger</button>
       </div>
-      ${d.description ? `<div class="db-card-desc">${escHtml(d.description)}</div>` : ''}
-      <div class="db-card-stats">
-        <div class="db-stat">
-          <div class="db-stat-val" style="color:${getDangerColor(d.danger||3)}">${d.danger || 3}</div>
-          <div class="db-stat-lbl">Dangerosité</div>
-        </div>
-        ${d.org ? `<div class="db-stat"><div class="db-stat-val" style="font-size:12px;color:var(--accent-red)">${escHtml(d.org)}</div><div class="db-stat-lbl">Organisation</div></div>` : ''}
-      </div>
-      <div style="display:flex;gap:6px;margin-top:8px">
-        <button class="btn btn-sm btn-ghost" onclick="linkDbEntryToCase('${d.id}')">Lier au dossier</button>
-        <button class="btn btn-sm btn-ghost" style="color:var(--danger)" onclick="deleteDbEntry('${d.id}')">Supprimer</button>
-      </div>
-    </div>`).join('');
+    </div>
+  `).join('');
 }
 
-function filterDatabase() { renderDatabase(); }
-
-function openDbModal() {
-  openModal('modalDbEntry');
-  document.getElementById('dbEntryName').value = '';
-  document.getElementById('dbEntryAlias').value = '';
-  document.getElementById('dbEntryDesc').value = '';
-  document.getElementById('dbEntryOrg').value = '';
-  document.getElementById('dbEntryType').value = 'Suspect';
-  document.getElementById('dbEntryDanger').value = '3';
-  setTimeout(() => document.getElementById('dbEntryName')?.focus(), 100);
+function openAddDbModal() {
+  document.getElementById('dbModal')?.classList.add('active');
 }
 
-function confirmDbEntry() {
-  const name = document.getElementById('dbEntryName').value.trim();
-  if (!name) { alert('Veuillez saisir un nom.'); return; }
-  state.dbEntries.push({
-    id: 'db_' + Date.now(),
-    entryType: document.getElementById('dbEntryType').value,
-    name,
-    alias: document.getElementById('dbEntryAlias').value.trim(),
-    description: document.getElementById('dbEntryDesc').value.trim(),
-    org: document.getElementById('dbEntryOrg').value.trim(),
-    danger: parseInt(document.getElementById('dbEntryDanger').value) || 3,
-    createdAt: new Date().toISOString(),
-  });
+function closeDbModal() {
+  document.getElementById('dbModal')?.classList.remove('active');
+}
+
+function saveNewDbEntry() {
+  const name = document.getElementById('dbInputName').value.trim();
+  if (!name) return;
+
+  const entry = {
+    id: 'db_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+    name: name,
+    gang: document.getElementById('dbInputGang').value,
+    danger: document.getElementById('dbInputDanger').value,
+    records: document.getElementById('dbInputRecords').value.trim()
+  };
+
+  state.dbEntries.push(entry);
   saveToStorage();
-  updateGangFilter();
-  closeModal('modalDbEntry');
+  closeDbModal();
   renderDatabase();
+
+  // Reset des inputs de la modale
+  document.getElementById('dbInputName').value = '';
+  document.getElementById('dbInputRecords').value = '';
 }
 
 function deleteDbEntry(id) {
-  showConfirm('Supprimer cette fiche de la base ?', () => {
+  showConfirm("Retirer ce citoyen de la base de données criminelle ?", () => {
     state.dbEntries = state.dbEntries.filter(x => x.id !== id);
+    lspdDB.get('dbEntries').get(id).put(null); // Purge réseau Gun
     saveToStorage();
-    updateGangFilter();
     renderDatabase();
   });
 }
 
-function linkDbEntryToCase(id) {
-  if (!state.currentCase) {
-    showConfirm('Aucun dossier ouvert. Ouvrez d\'abord un dossier avant de lier un suspect.');
-    return;
-  }
-  const entry = state.dbEntries.find(x => x.id === id);
-  if (!entry) return;
-  if (!state.currentCase.suspects) state.currentCase.suspects = [];
-  state.currentCase.suspects.push({
-    uid: genUid('sus'),
-    firstName: '',
-    lastName: entry.name,
-    alias: entry.alias || '',
-    description: (entry.description || '') + (entry.org ? ' [Org: ' + entry.org + ']' : ''),
-    danger: entry.danger || 0,
-    photo: '',
-    _dbId: entry.id,
+// ==========================================
+// 11. TABLEAUX DE BORD & LISTES
+// ==========================================
+function renderCasesList() {
+  const grid = document.getElementById('casesGrid');
+  if (!grid) return;
+
+  const filterGang = document.getElementById('filterGangSelect')?.value || 'ALL';
+  const filterStatus = document.getElementById('filterStatusSelect')?.value || 'ALL';
+
+  const filtered = state.cases.filter(c => {
+    if (filterGang !== 'ALL' && c.gang !== filterGang) return false;
+    if (filterStatus !== 'ALL' && c.status !== filterStatus) return false;
+    return true;
   });
-  saveToStorage();
-  renderSuspects();
-  showConfirm(`<strong>${escHtml(entry.name)}</strong> ajouté aux suspects de l'enquête active.`);
-  switchTab('suspects');
-}
 
-function linkSuspect() {
-  if (state.dbEntries.length === 0) {
-    showConfirm('La base suspects est vide. Créer un nouveau dossier dans la base suspects ?', () => { openDbModal(); });
+  if (filtered.length === 0) {
+    grid.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:40px; color:#a2a2ba; font-style:italic;">Aucune affaire ne correspond aux critères.</div>`;
     return;
   }
-  const list = state.dbEntries.map(d =>
-    `<button class="btn btn-sm" style="justify-content:flex-start;width:100%;border:1px solid var(--border-subtle);background:var(--bg-primary)" onclick="linkDbEntryToCase('${d.id}');closeModal('modalConfirm')">
-      <span style="color:var(--accent-red);font-size:9px;margin-right:6px">${escHtml(d.entryType)}</span>
-      ${escHtml(d.name)} ${d.alias ? `(${escHtml(d.alias)})` : ''}
-    </button>`
-  ).join('<div style="height:4px"></div>');
-  showConfirm(`Sélectionnez un suspect dans la base :<div style="display:flex;flex-direction:column;gap:4px;max-height:300px;overflow-y:auto;margin-top:10px">${list}</div>`);
+
+  grid.innerHTML = filtered.map(c => `
+    <div class="case-card unique-case-card">
+      <div class="case-card-header">
+        <span class="case-number">${escHtml(c.number)}</span>
+        <span class="status-tag status-${encodeURIComponent(c.status).toLowerCase()}">${escHtml(c.status)}</span>
+      </div>
+      <h3 class="case-card-title">${escHtml(c.title)}</h3>
+      <p class="case-card-desc">${escHtml(c.description || 'Pas de description...')}</p>
+      <div class="case-card-meta">
+        <span>Faction : <strong>${escHtml(c.gang || 'Aucun')}</strong></span>
+        <span>Suspects : <strong>${c.suspects?.length || 0}</strong></span>
+      </div>
+      <div class="case-card-actions">
+        <button class="btn btn-primary btn-sm" onclick="openCase('${c.id}')">Ouvrir le dossier</button>
+        <button class="btn btn-secondary btn-sm" style="border-color:rgba(204,42,42,0.4); color:#ff6b6b;" onclick="deleteCase('${c.id}')">Classer / Supprimer</button>
+      </div>
+    </div>
+  `).join('');
 }
 
-// ===== EXPORT / IMPORT JSON =====
-function exportCaseJSON() {
-  if (!state.currentCase) return;
-  const data = JSON.stringify(state.currentCase, null, 2);
-  downloadFile(data, `LSPD-CID_${state.currentCase.number.replace(/[^A-Z0-9]/g,'_')}.json`, 'application/json');
+function updateDashboardStats() {
+  document.getElementById('statTotalCases').textContent = state.cases.length;
+  document.getElementById('statActiveCases').textContent = state.cases.filter(c => c.status === 'En cours').length;
+  document.getElementById('statSuspects').textContent = state.dbEntries.length;
 }
 
-function exportAllJSON() {
-  const data = JSON.stringify({ cases: state.cases, dbEntries: state.dbEntries }, null, 2);
-  downloadFile(data, `LSPD-CID_backup_${new Date().toISOString().slice(0,10)}.json`, 'application/json');
-}
+function updateGangFilter() {
+  const selects = ['filterGangSelect', 'editCaseGang', 'dbInputGang'];
+  const currentGangs = new Set(['Mara Salvatrucha', 'Ballas', 'Families', 'Vagos', 'Cartel', 'Mafia Italienne', 'Bikers']);
+  
+  state.cases.forEach(c => { if(c.gang) currentGangs.add(c.gang); });
+  state.dbEntries.forEach(d => { if(d.gang) currentGangs.add(d.gang); });
 
-function importJSONFile(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    try {
-      const data = JSON.parse(e.target.result);
-      if (data.cases && data.dbEntries) {
-        if (data.cases.length > state.cases.length) {
-          state.cases = data.cases;
-          state.dbEntries = data.dbEntries;
-        }
-      } else if (data.id && data.number) {
-        const exists = state.cases.find(c => c.id === data.id);
-        if (!exists) {
-          state.cases.unshift(data);
-        } else {
-          showConfirm(`Le dossier ${escHtml(data.number)} existe déjà. Le remplacer ?`, () => {
-            state.cases = state.cases.filter(c => c.id !== data.id);
-            state.cases.unshift(data);
-            migrateData();
-            saveToStorage();
-            updateDashboardStats();
-            updateGangFilter();
-            renderCasesList();
-          });
-          return;
-        }
-      }
-      migrateData();
-      saveToStorage();
-      updateDashboardStats();
-      updateGangFilter();
-      renderCasesList();
-      renderDatabase();
-    } catch(err) {
-      alert('Erreur lors de l\'importation du fichier JSON.');
+  selects.forEach(selId => {
+    const el = document.getElementById(selId);
+    if (!el) return;
+    const oldVal = el.value;
+
+    if (selId === 'filterGangSelect') {
+      el.innerHTML = '<option value="ALL">Toutes les factions</option><option value="Aucun">Sans affiliation</option>';
+    } else if (selId === 'editCaseGang') {
+      el.innerHTML = '<option value="Aucun">Aucun</option>';
+    } else {
+      el.innerHTML = '<option value="Indépendant">Indépendant</option>';
     }
-  };
-  reader.readAsText(file);
-  event.target.value = '';
+
+    Array.from(currentGangs).sort().forEach(g => {
+      if(g !== 'Aucun' && g !== 'Indépendant') {
+        el.innerHTML += `<option value="${escHtml(g)}">${escHtml(g)}</option>`;
+      }
+    });
+    el.value = oldVal || el.options[0].value;
+  });
 }
 
-function downloadFile(content, filename, mimeType) {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+// ==========================================
+// 12. ROUTAGE DE L'INTERFACE (VIEWS)
+// ==========================================
+function showView(viewName) {
+  state.currentView = viewName;
+  document.querySelectorAll('.view-section').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.nav-link').forEach(l => l.classList.remove('active'));
+
+  const activeSection = document.getElementById(`${viewName}View`);
+  if (activeSection) activeSection.classList.add('active');
+
+  const activeLink = document.querySelector(`.nav-link[onclick="showView('${viewName}')"]`);
+  if (activeLink) activeLink.classList.add('active');
+
+  if (viewName === 'cases') {
+    renderCasesList();
+  } else if (viewName === 'database') {
+    renderDatabase();
+  } else if (viewName === 'dashboard') {
+    updateDashboardStats();
+  }
+
+  if (viewName !== 'detail') {
+    state.currentCaseId = null;
+    state.currentCase = null;
+    closeFormatBar();
+  }
 }
 
-// ===== RAPPORT =====
-function generateReport() {
+function selectTool(tool) {
+  state.currentTool = tool;
+  document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
+  
+  const activeBtn = document.querySelector(`.tool-btn[onclick="selectTool('${tool}')"]`);
+  if (activeBtn) activeBtn.classList.add('active');
+
+  const wrapper = document.getElementById('boardWrapper');
+  if (!wrapper) return;
+
+  if (tool === 'pan') wrapper.style.cursor = 'grab';
+  else if (tool === 'link') wrapper.style.cursor = 'cell';
+  else wrapper.style.cursor = 'default';
+
+  // Nettoyage d'une éventuelle source de lien pendante
+  if (tool !== 'link') {
+    document.querySelector('.link-source')?.classList.remove('link-source');
+    state.drawing = null;
+  }
+}
+
+// ==========================================
+// 13. SYSTÈME UNDO / REDO (HISTORIQUE LOCAL)
+// ==========================================
+function pushUndo() {
   if (!state.currentCase) return;
-  window.print();
+  // Deep copy de l'état du tableau
+  const boardSnapshot = JSON.stringify(state.currentCase.board);
+  state.undoStack.push(boardSnapshot);
+  state.redoStack = []; // Clean de l'arbre de Redo à chaque nouvelle action
+  if (state.undoStack.length > 25) state.undoStack.shift();
 }
 
-// ===== NOTES HORODATÉES =====
-function addTimestampedNote() {
-  const ta = document.getElementById('caseNotes');
-  if (!ta) return;
-  const now = new Date().toLocaleDateString('fr-FR', {day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
-  const prefix = ta.value ? '\n\n' : '';
-  ta.value += prefix + `[${now}] `;
-  ta.scrollTop = ta.scrollHeight;
-  ta.focus();
-  saveCurrentCase();
+function executeUndo() {
+  if (state.undoStack.length === 0 || !state.currentCase) return;
+  const currentSnapshot = JSON.stringify(state.currentCase.board);
+  state.redoStack.push(currentSnapshot);
+
+  const previous = state.undoStack.pop();
+  state.currentCase.board = JSON.parse(previous);
+  renderBoard();
+  scheduleSave();
 }
 
-// ===== UTILITAIRES =====
+function executeRedo() {
+  if (state.redoStack.length === 0 || !state.currentCase) return;
+  const next = state.redoStack.pop();
+  state.undoStack.push(JSON.stringify(state.currentCase.board));
+  
+  state.currentCase.board = JSON.parse(next);
+  renderBoard();
+  scheduleSave();
+}
+
+function handleKeyDown(e) {
+  // Raccourcis claviers système (Undo/Redo via Ctrl+Z / Ctrl+Y)
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    if (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT') return;
+    e.preventDefault(); executeUndo();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+    if (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.tagName === 'INPUT') return;
+    e.preventDefault(); executeRedo();
+  }
+  // Touche Suppr / Backspace pour effacer l'élément du tableau sélectionné
+  if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && state.currentView === 'detail') {
+    const el = document.activeElement;
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.hasAttribute('contenteditable')) return;
+    
+    pushUndo();
+    if (state.selected.from && state.selected.to) {
+      // C'est un lien
+      state.currentCase.board.links = state.currentCase.board.links.filter(l => l !== state.selected);
+    } else {
+      // C'est un composant
+      state.currentCase.board.items = state.currentCase.board.items.filter(i => i.id !== state.selected.id);
+      state.currentCase.board.links = state.currentCase.board.links.filter(l => l.from !== state.selected.id && l.to !== state.selected.id);
+    }
+    state.selected = null;
+    closeFormatBar();
+    renderBoard();
+    scheduleSave();
+  }
+}
+
+// ==========================================
+// 14. COMPOSANTS D'INTERFACE UTILES (HELPERS)
+// ==========================================
+function toggleHelpPanel() {
+  document.getElementById('helpPanel')?.classList.toggle('active');
+}
+
+function showConfirm(htmlMessage, onConfirm) {
+  const modal = document.getElementById('confirmModal');
+  const body = document.getElementById('confirmModalBody');
+  const btn = document.getElementById('confirmModalBtn');
+  if (!modal || !body || !btn) return;
+
+  body.innerHTML = htmlMessage;
+  modal.classList.add('active');
+
+  btn.onclick = () => {
+    onConfirm();
+    modal.classList.remove('active');
+  };
+}
+
+function closeConfirmModal() {
+  document.getElementById('confirmModal')?.classList.remove('active');
+}
+
 function escHtml(str) {
-  if (str == null) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  if (!str) return '';
+  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+}
+
+function formatTime(d) {
+  if (!d) return '';
+  const pad = (n) => n.toString().padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+// Couche de migration logicielle ascendante au cas où
+function migrateData() {
+  state.cases.forEach(c => {
+    if (!c.board) c.board = { items: [], links: [] };
+    if (!c.board.items) c.board.items = [];
+    if (!c.board.links) c.board.links = [];
+    if (!c.suspects) c.suspects = [];
+    if (!c.proofs) c.proofs = [];
+    if (!c.timeline) c.timeline = [];
+    if (!c.witnesses) c.witnesses = [];
+  });
+}
+
+// ==========================================
+// 15. COMPLÉMENTS DE NAVIGATION INTERFACE
+// ==========================================
+function closeCaseDetail() {
+  showView('cases');
+}
+
+function handleSearchDb() {
+  renderDatabase();
+}
+
+function handleSearchCases() {
+  renderCasesList();
 }
