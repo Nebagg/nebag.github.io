@@ -6,7 +6,6 @@
   <title>LSPD — Crime Investigation Division</title>
   <link rel="stylesheet" href="css/style.css">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111119'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='18' fill='%23cc2a2a'%3E%E2%9C%85%3C/text%3E%3C/svg%3E">
-  <script src="https://cdn.jsdelivr.net/npm/gun/gun.js"></script>
 </head>
 <body>
 
@@ -620,6 +619,37 @@
   </button>
 </div>
 
+<!-- ===== FIREBASE (Base de données temps réel) ===== -->
+<script type="module">
+  // Importation des modules Firebase
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
+  import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js";
+
+  // TODO: Remplacer ces valeurs par celles de ton propre projet Firebase (c'est gratuit à créer sur firebase.google.com)
+  const firebaseConfig = {
+    apiKey: "AIzaSyAgP-nHfVNYunLnO1qWzRipkrkuiDe5swg",
+    authDomain: "lspd-cid-f6b0c.firebaseapp.com",
+    databaseURL: "https://lspd-cid-f6b0c-default-rtdb.europe-west1.firebasedatabase.app",
+    projectId: "lspd-cid-f6b0c",
+    storageBucket: "lspd-cid-f6b0c.firebasestorage.app",
+    messagingSenderId: "1077298946128",
+    appId: "1:1077298946128:web:6d2908595da44787c8b155",
+    measurementId: "G-CC1V8RY639"
+  };
+
+  // Initialisation
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  // On attache Firebase à l'objet window pour que app.js puisse l'utiliser
+  window.firebaseDb = db;
+  window.firebaseSet = set;
+  window.firebaseRef = ref;
+  window.firebaseOnValue = onValue;
+</script>
+
 <script src="js/app.js"></script>
+</body>
+</html>
 </body>
 </html>
